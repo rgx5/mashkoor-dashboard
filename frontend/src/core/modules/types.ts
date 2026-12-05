@@ -9,6 +9,8 @@ export interface NavItem {
   icon: LucideIcon;
   /** Hide the item unless the user `can(action, subject)`. */
   can?: [action: string, subject: string];
+  /** Hide the item when the user can `(action, subject)` — for a read-only view that a fuller page replaces. */
+  unless?: [action: string, subject: string];
   group?: string;
   /** The dashboard area that has to be switched on for this staff member to see the item (super admins see everything). */
   feature?: StaffFeature;

@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { listQuerySchema } from "./pagination";
-import { optionalText } from "./crm";
+import { optionalGstin, optionalText } from "./crm";
+import { GST_STATES, type InvoiceGst } from "./gst";
 import { PRODUCT_TYPES, type ProductType } from "./constants";
 import { itineraryLineSchema, type ItineraryLine } from "./itineraries";
+import { patchOf } from "./patch";
+import type { CreditNoteRow, InvoiceCreditSummary } from "./credit-notes";
 import type { PaymentDirection, PaymentMethod, PaymentStatus } from "./payments";
 
 const uuid = z.uuid();
@@ -11,13 +14,14 @@ export const INVOICE_STATUSES = ["ISSUED", "CANCELLED"] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
 
 /** What the customer still owes, worked out from the payments recorded against the invoice. */
-export const INVOICE_PAYMENT_STATES = ["UNPAID", "PARTIAL", "PAID", "CANCELLED"] as const;
+export const INVOICE_PAYMENT_STATES = ["UNPAID", "PARTIAL", "PAID", "CREDITED", "CANCELLED"] as const;
 export type InvoicePaymentState = (typeof INVOICE_PAYMENT_STATES)[number];
 
 export const INVOICE_PAYMENT_STATE_LABELS: Record<InvoicePaymentState, string> = {
   UNPAID: "Unpaid",
   PARTIAL: "Part paid",
   PAID: "Paid",
+  CREDITED: "Credited",
   CANCELLED: "Cancelled",
 };
 
@@ -46,6 +50,16 @@ const invoiceFields = z.object({
   adjustment: z.coerce.number().int().default(0),
   notes: optionalText(2000),
   terms: optionalText(6000),
+  /** GST state code of the place of supply. Left out, it is worked out from the buyer's GSTIN or state. */
+  placeOfSupply: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => v || null)
+    .refine((v) => v === null || v in GST_STATES, "Choose a state from the list"),
+  /** For this invoice only; starts from the customer's GSTIN and billing address. */
+  buyerGstin: optionalGstin,
+  buyerAddress: optionalText(400),
 });
 
 /**
@@ -69,7 +83,7 @@ export type InvoiceInput = z.input<typeof invoiceInputSchema>;
 export type InvoiceData = z.output<typeof invoiceInputSchema>;
 
 /** Editing an invoice: everything except who it is for. With payments recorded, only the wording and dates can change. */
-export const invoiceUpdateSchema = invoiceFields.partial();
+export const invoiceUpdateSchema = patchOf(invoiceFields);
 export type InvoiceUpdateInput = z.input<typeof invoiceUpdateSchema>;
 export type InvoiceUpdateData = z.output<typeof invoiceUpdateSchema>;
 
@@ -86,8 +100,21 @@ export interface InvoicePrefill {
   terms: string | null;
 }
 
+/** What the invoice editor needs to default and preview the GST: the seller, and the buyer's details held on the customer. */
+export interface InvoiceGstContext {
+  sellerName: string;
+  /** Null when the company has no valid GSTIN, in which case invoices carry no tax split. */
+  sellerGstin: string | null;
+  sellerStateCode: string | null;
+  buyerGstin: string | null;
+  buyerAddress: string | null;
+  buyerState: string | null;
+}
+
 export const invoiceListQuerySchema = listQuerySchema.extend({
   state: z.enum(INVOICE_PAYMENT_STATES).optional(),
+  /** Only invoices that are past their due date with money still owing. */
+  overdue: z.enum(["true", "false"]).optional().transform((v) => (v === undefined ? undefined : v === "true")),
   customerId: uuid.optional(),
   bookingId: uuid.optional(),
 });
@@ -105,8 +132,16 @@ export interface InvoiceRow {
   issueDate: string;
   dueDate: string | null;
   total: number;
+  /** Taken off by credit notes. */
+  credited: number;
   paid: number;
   balance: number;
+  /** Paid beyond what is owed after credit notes: money to give back through a refund. */
+  refundDue: number;
+  /** Past its due date with money still owing. */
+  overdue: boolean;
+  /** How many days past due (0 when not overdue). */
+  daysOverdue: number;
   sentAt: string | null;
   createdAt: string;
 }
@@ -138,4 +173,10 @@ export interface InvoiceDetail extends InvoiceRow {
   lead: { id: string; refNo: string } | null;
   customerEmail: string | null;
   payments: InvoicePaymentEntry[];
+  /** The tax breakup as issued; null for invoices raised before GST support. */
+  creditNotes: CreditNoteRow[];
+  creditSummary: InvoiceCreditSummary;
+  gst: InvoiceGst | null;
+  /** GST state code of the place of supply (null for invoices from before GST support). */
+  placeOfSupply: string | null;
 }

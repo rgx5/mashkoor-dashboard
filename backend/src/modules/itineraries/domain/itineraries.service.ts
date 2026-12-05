@@ -1,10 +1,14 @@
-import { Injectable } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
+import { Injectable, Logger } from "@nestjs/common";
 import { subject } from "@casl/ability";
 import { accessibleBy } from "@casl/prisma";
 import {
   itineraryTotal,
   lineTotal,
   type BookingData,
+  type DepositSource,
+  type ItineraryDepositInput,
+  type PaymentLinkRow,
   type ItineraryData,
   type ItineraryDay,
   type ItineraryDetail,
@@ -17,6 +21,9 @@ import {
   type ItineraryUpdateData,
   type Paginated,
   type PublicItinerary,
+  type QuoteLine,
+  inventoryKey,
+  stayNights,
 } from "@mashkoor/shared";
 import { Prisma, type Itinerary } from "@prisma/client";
 import { fromDateOnly, orderByFrom, paginate, toDateOnly, toIso, userRef, userRefSelect } from "../../../common/serialize";
@@ -24,6 +31,7 @@ import { AuditService } from "../../../core/audit/audit.service";
 import { randomToken } from "../../../core/auth/crypto";
 import type { RequestUser } from "../../../core/auth/request-user";
 import { AppConfig } from "../../../core/config/app-config.service";
+import { describeDevice } from "../../../core/http/device";
 import { AppError } from "../../../core/http/app-error";
 import { MailService } from "../../../core/mail/mail.service";
 import { emails } from "../../../core/mail/templates";
@@ -34,20 +42,29 @@ import { ActivitiesService } from "../../activities/domain/activities.service";
 import { BookingsService } from "../../bookings/domain/bookings.service";
 import { CompanyService } from "../../company/company.service";
 import { CustomersService } from "../../customers/domain/customers.service";
+import { PaymentLinksService } from "../../payments/domain/payment-links.service";
 
 const include = {
   customer: { select: { id: true, fullName: true } },
   lead: { select: { id: true, refNo: true } },
   owner: userRefSelect,
   relationshipManager: userRefSelect,
+  views: { orderBy: { at: "desc" }, take: 20, select: { at: true, device: true } },
 } satisfies Prisma.ItineraryInclude;
 type ItineraryWithRefs = Prisma.ItineraryGetPayload<{ include: typeof include }>;
 
 const DAY = 24 * 3600_000;
 
+/** Lines as anyone who mustn't see supplier cost gets them. */
+const withoutCost = (lines: QuoteLine[]): ItineraryLine[] => lines.map(({ unitCost: _unitCost, ...line }) => line);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** M10 · Itineraries: build a priced day-by-day plan, share it by link, let the customer accept it, turn it into a booking. */
 @Injectable()
 export class ItinerariesService {
+  private readonly logger = new Logger("Itineraries");
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly abilities: AbilityFactory,
@@ -59,6 +76,7 @@ export class ItinerariesService {
     private readonly mail: MailService,
     private readonly config: AppConfig,
     private readonly company: CompanyService,
+    private readonly paymentLinks: PaymentLinksService,
   ) {}
 
   private shareUrl(token: string | null) {
@@ -88,7 +106,59 @@ export class ItinerariesService {
     };
   }
 
-  private toDetail(i: ItineraryWithRefs): ItineraryDetail {
+  /** Supplier cost goes only to people who manage bookings, the same rule the booking screen uses. */
+  private canSeeCost(actor: RequestUser) {
+    return this.abilities.forUser(actor).can("manage", "Booking");
+  }
+
+  /**
+   * The lines to store. Each keeps an id, and its cost follows that id: someone who can't see cost can't change it (and
+   * saving doesn't wipe it); someone who can may set it, clear it with null, or leave it alone by not sending it. A line
+   * picked from inventory with no cost takes the inventory's.
+   */
+  private async costedLines(actor: RequestUser, incoming: QuoteLine[], existing: QuoteLine[]): Promise<QuoteLine[]> {
+    const allowed = this.canSeeCost(actor);
+    const known = new Map(existing.flatMap((l) => (l.id ? [[l.id, l] as const] : [])));
+    const used = new Set<string>();
+    const lines = incoming.map((line) => {
+      const before = line.id ? known.get(line.id) : undefined;
+      const previous = before?.unitCost ?? null;
+      let unitCost = allowed && line.unitCost !== undefined ? line.unitCost : previous;
+      // Now a different room, seat, vehicle or length of stay: unless a new figure was given, the old cost goes.
+      if (before && inventoryKey(before) !== inventoryKey(line) && unitCost === previous) unitCost = null;
+      // A copied line arrives with the original's id; it needs one of its own.
+      const id = line.id && !used.has(line.id) ? line.id : randomUUID();
+      used.add(id);
+      return { ...line, id, unitCost };
+    });
+    return this.withInventoryCosts(lines);
+  }
+
+  /** Fills the cost of lines that were picked from inventory and have none: the room rate for the stay, the seat, or the vehicle. */
+  private async withInventoryCosts(lines: QuoteLine[]): Promise<QuoteLine[]> {
+    const wanted = lines.filter((l) => l.unitCost == null && inventoryKey(l));
+    if (!wanted.length) return lines;
+    const ids = (kind: QuoteLine["kind"], key: "ratePeriodId" | "flightSeatBlockId" | "transportId") =>
+      wanted.flatMap((l) => (l.kind === kind && UUID.test(l.attrs?.[key] ?? "") ? [l.attrs![key]!] : []));
+    const find = async (list: string[], read: (where: { id: { in: string[] } }) => Promise<{ id: string; costPrice: number }[]>) =>
+      new Map(list.length ? (await read({ id: { in: list } })).map((r) => [r.id, r.costPrice] as const) : []);
+    const select = { id: true, costPrice: true } as const;
+    const [rooms, seats, vehicles] = await Promise.all([
+      find(ids("HOTEL", "ratePeriodId"), (where) => this.prisma.ratePeriod.findMany({ where, select })),
+      find(ids("FLIGHT", "flightSeatBlockId"), (where) => this.prisma.flightSeatBlock.findMany({ where, select })),
+      find(ids("TRANSPORT", "transportId"), (where) => this.prisma.transportOption.findMany({ where, select })),
+    ]);
+    return lines.map((l) => {
+      if (l.unitCost != null || !inventoryKey(l)) return l;
+      const a = l.attrs ?? {};
+      const perNight = l.kind === "HOTEL" ? rooms.get(a.ratePeriodId!) : undefined;
+      const cost = l.kind === "HOTEL" ? (perNight === undefined ? undefined : perNight * (stayNights(a) ?? 1)) : l.kind === "FLIGHT" ? seats.get(a.flightSeatBlockId!) : vehicles.get(a.transportId!);
+      return cost === undefined ? l : { ...l, unitCost: cost };
+    });
+  }
+
+  private toDetail(i: ItineraryWithRefs, showCost: boolean): Omit<ItineraryDetail, "deposit"> {
+    const lines = (i.lines as unknown as QuoteLine[]) ?? [];
     return {
       ...this.toRow(i),
       relationshipManager: userRef(i.relationshipManager),
@@ -96,7 +166,7 @@ export class ItinerariesService {
       adults: i.adults,
       children: i.children,
       days: (i.days as unknown as ItineraryDay[]) ?? [],
-      lines: (i.lines as unknown as ItineraryLine[]) ?? [],
+      lines: showCost ? lines : withoutCost(lines),
       inclusions: i.inclusions,
       exclusions: i.exclusions,
       terms: i.terms,
@@ -110,8 +180,14 @@ export class ItinerariesService {
       hotels: (i.hotels as unknown as HotelStay[]) ?? [],
       sharedAt: toIso(i.sharedAt),
       lastViewedAt: toIso(i.lastViewedAt),
+      showBreakup: i.showBreakup,
+      views: i.views.map((v) => ({ at: v.at.toISOString(), device: v.device })),
       acceptedAt: toIso(i.acceptedAt),
       acceptedBy: i.acceptedBy,
+      acceptedIp: i.acceptedIp,
+      acceptedDevice: i.acceptedDevice,
+      declinedAt: toIso(i.declinedAt),
+      declineReason: i.declineReason,
       changesRequestedAt: toIso(i.changesRequestedAt),
       changesRequestNote: i.changesRequestNote,
       convertedBookingId: i.convertedBookingId,
@@ -144,7 +220,7 @@ export class ItinerariesService {
 
   async get(actor: RequestUser, id: string): Promise<ItineraryDetail> {
     await this.findAccessible(actor, id, "read");
-    return this.detail(id);
+    return this.detail(id, actor);
   }
 
   /** Itineraries shared with the signed-in customer, for the customer portal. */
@@ -156,7 +232,8 @@ export class ItinerariesService {
 
   // ─── Commands ─────────────────────────────────────────────────────────────
 
-  async create(actor: RequestUser, input: ItineraryData): Promise<ItineraryDetail> {
+  /** `inherited` are the lines being copied from, when duplicating: their costs come across whoever makes the copy. */
+  async create(actor: RequestUser, input: ItineraryData, inherited: QuoteLine[] = []): Promise<ItineraryDetail> {
     if (!this.abilities.forUser(actor).can("create", "Itinerary")) throw AppError.forbidden();
 
     let customerId = input.customerId ?? null;
@@ -171,6 +248,7 @@ export class ItinerariesService {
     await this.assertManager(rest.relationshipManagerId);
     // A new quotation starts from the company's standard terms unless the author wrote their own.
     const terms = rest.terms ?? (input.isTemplate ? null : (await this.company.get()).defaultTerms);
+    const lines = await this.costedLines(actor, input.lines, inherited);
     const created = await this.prisma.$transaction(async (tx) => {
       const itinerary = await tx.itinerary.create({
         data: {
@@ -186,7 +264,7 @@ export class ItinerariesService {
           travelFrom: fromDateOnly(travelFrom),
           travelTo: fromDateOnly(travelTo),
           days: input.days as unknown as Prisma.InputJsonValue,
-          lines: input.lines as unknown as Prisma.InputJsonValue,
+          lines: lines as unknown as Prisma.InputJsonValue,
           fullPaymentDueDate: fromDateOnly(fullPaymentDueDate),
           totalPrice: itineraryTotal(input.lines, input.adjustment),
           refNo: await this.sequences.next("itinerary", tx),
@@ -202,7 +280,7 @@ export class ItinerariesService {
       await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.created", entityType: "Itinerary", entityId: itinerary.id, after: { refNo: itinerary.refNo, title: itinerary.title } }, tx);
       return itinerary;
     });
-    return this.detail(created.id);
+    return this.detail(created.id, actor);
   }
 
   async update(actor: RequestUser, id: string, input: ItineraryUpdateData): Promise<ItineraryDetail> {
@@ -220,7 +298,7 @@ export class ItinerariesService {
     if (flights) data.flights = flights as unknown as Prisma.InputJsonValue;
     if (hotels) data.hotels = hotels as unknown as Prisma.InputJsonValue;
     if (fullPaymentDueDate !== undefined) data.fullPaymentDueDate = fromDateOnly(fullPaymentDueDate);
-    if (lines) data.lines = lines as unknown as Prisma.InputJsonValue;
+    if (lines) data.lines = (await this.costedLines(actor, lines, (before.lines as unknown as QuoteLine[]) ?? [])) as unknown as Prisma.InputJsonValue;
     if (lines || rest.adjustment !== undefined) {
       data.totalPrice = itineraryTotal(lines ?? ((before.lines as unknown as ItineraryLine[]) ?? []), rest.adjustment ?? before.adjustment);
     }
@@ -234,7 +312,7 @@ export class ItinerariesService {
 
     await this.prisma.itinerary.update({ where: { id }, data });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.updated", entityType: "Itinerary", entityId: id, before: { title: before.title, totalPrice: before.totalPrice }, after: { fields: Object.keys(input) } });
-    return this.detail(id);
+    return this.detail(id, actor);
   }
 
   /** The relationship manager is printed on the quotation, so it must be someone who works here. */
@@ -258,16 +336,17 @@ export class ItinerariesService {
   /** Takes a quotation back out of the archive. */
   async restore(actor: RequestUser, id: string): Promise<ItineraryDetail> {
     const itinerary = await this.findAccessible(actor, id, "delete");
-    if (!itinerary.archivedAt) return this.detail(id);
+    if (!itinerary.archivedAt) return this.detail(id, actor);
     await this.prisma.itinerary.update({ where: { id }, data: { archivedAt: null, archivedById: null } });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.restored", entityType: "Itinerary", entityId: id, after: { refNo: itinerary.refNo } });
-    return this.detail(id);
+    return this.detail(id, actor);
   }
 
   /** Copies an itinerary — to start from a template, or to revise one that's already been accepted. */
   async duplicate(actor: RequestUser, id: string, target: { customerId?: string | null; leadId?: string | null }): Promise<ItineraryDetail> {
     const source = await this.findAccessible(actor, id, "read");
     const d = await this.detail(source.id);
+    const sourceLines = (source.lines as unknown as QuoteLine[]) ?? [];
     return this.create(actor, {
       title: source.isTemplate ? source.title : `${source.title} (copy)`,
       productType: source.productType,
@@ -282,7 +361,7 @@ export class ItinerariesService {
       adults: source.adults,
       children: source.children,
       days: d.days,
-      lines: d.lines,
+      lines: sourceLines,
       inclusions: source.inclusions,
       exclusions: source.exclusions,
       terms: source.terms,
@@ -294,11 +373,11 @@ export class ItinerariesService {
       paymentSchedule: [],
       flights: d.flights,
       hotels: d.hotels,
-    });
+    }, sourceLines);
   }
 
   /** Publishes the itinerary at a private link and moves a linked lead on to "Proposal shared". */
-  async share(actor: RequestUser, id: string, validForDays: number): Promise<ItineraryDetail> {
+  async share(actor: RequestUser, id: string, validForDays: number, showBreakup = true): Promise<ItineraryDetail> {
     const itinerary = await this.findAccessible(actor, id, "update");
     if (itinerary.isTemplate) throw AppError.conflict("Templates can't be shared — make a copy for a customer first");
     if (itinerary.status === "ACCEPTED" || itinerary.status === "CONVERTED") throw AppError.conflict("This quotation has already been accepted");
@@ -307,7 +386,7 @@ export class ItinerariesService {
     await this.prisma.$transaction(async (tx) => {
       await tx.itinerary.update({
         where: { id },
-        data: { status: "SHARED", shareToken: itinerary.shareToken ?? randomToken(24), sharedAt: new Date(), validUntil: new Date(Date.now() + validForDays * DAY), changesRequestedAt: null, changesRequestNote: null },
+        data: { status: "SHARED", shareToken: itinerary.shareToken ?? randomToken(24), sharedAt: new Date(), validUntil: new Date(Date.now() + validForDays * DAY), showBreakup, declinedAt: null, declineReason: null, changesRequestedAt: null, changesRequestNote: null },
       });
       if (itinerary.leadId) {
         const lead = await tx.lead.findUnique({ where: { id: itinerary.leadId } });
@@ -321,14 +400,23 @@ export class ItinerariesService {
       }
       await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.shared", entityType: "Itinerary", entityId: id }, tx);
     });
-    return this.detail(id);
+    return this.detail(id, actor);
+  }
+
+  /** Gives a shared proposal more time, counted from now (a customer who needs a few more days to decide). */
+  async extend(actor: RequestUser, id: string, validForDays: number): Promise<ItineraryDetail> {
+    const itinerary = await this.findAccessible(actor, id, "update");
+    if (itinerary.status !== "SHARED") throw AppError.conflict("Only a shared quotation can be extended");
+    await this.prisma.itinerary.update({ where: { id }, data: { validUntil: new Date(Date.now() + validForDays * DAY) } });
+    await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.extended", entityType: "Itinerary", entityId: id, after: { validForDays } });
+    return this.detail(id, actor);
   }
 
   async unshare(actor: RequestUser, id: string): Promise<ItineraryDetail> {
     const itinerary = await this.findAccessible(actor, id, "update");
     if (itinerary.status !== "SHARED") throw AppError.conflict("Only a shared quotation can be withdrawn");
     await this.prisma.itinerary.update({ where: { id }, data: { status: "DRAFT", shareToken: null, validUntil: null } });
-    return this.detail(id);
+    return this.detail(id, actor);
   }
 
   /** Emails the share link to the customer. */
@@ -354,11 +442,25 @@ export class ItinerariesService {
     if (itinerary.isTemplate) throw AppError.conflict("Templates can't be booked — make a copy for a customer first");
     if (itinerary.status === "CONVERTED") throw AppError.conflict("This quotation has already been converted");
     if (!itinerary.customerId) throw AppError.conflict("Link a customer before creating the booking");
-    const lines = (itinerary.lines as unknown as ItineraryLine[]) ?? [];
+    const lines = (itinerary.lines as unknown as QuoteLine[]) ?? [];
     if (lines.length === 0) throw AppError.conflict("Add priced lines to the quotation first");
 
+    // Older quotations may predate costs, so inventory fills what it can at the last moment.
+    const costed = await this.withInventoryCosts(lines);
+    const items: (BookingData["items"][number] & { meta?: Prisma.InputJsonValue })[] = costed.map((l) => ({
+      type: "OTHER",
+      description: l.description,
+      quantity: l.quantity,
+      costPrice: l.unitCost ?? 0,
+      sellPrice: Math.round(lineTotal(l) / l.quantity),
+      // A cost entered as zero is a fact, not a gap.
+      ...(l.unitCost === 0 ? { meta: { noSupplierCost: true } } : {}),
+    }));
+    // The quotation's own adjustment, plus any rupees lost splitting a line over its quantity, so the booking totals what was quoted.
+    const gap = itinerary.totalPrice - items.reduce((sum, i) => sum + i.sellPrice * i.quantity, 0);
+
     const lead = itinerary.leadId ? await this.prisma.lead.findUnique({ where: { id: itinerary.leadId }, select: { source: true } }) : null;
-    const booking = await this.bookings.create(actor, {
+    const input: BookingData = {
       customerId: itinerary.customerId,
       leadId: itinerary.leadId,
       productType: itinerary.productType,
@@ -369,14 +471,20 @@ export class ItinerariesService {
       notes: `Created from quotation ${itinerary.refNo}: ${itinerary.title}`,
       source: lead?.source ?? "PHONE",
       ownerId: actor.id,
-      // A negative quote adjustment is a discount; the booking carries it so both totals agree.
-      discount: Math.max(0, -itinerary.adjustment),
+      discount: Math.max(0, -gap),
       travelerIds: [],
-      items: lines.map((l): BookingData["items"][number] => ({ type: "OTHER", description: l.description, quantity: l.quantity, costPrice: 0, sellPrice: Math.round(lineTotal(l) / l.quantity) })),
+      items,
+    };
+    const booking = await this.prisma.$transaction(async (tx) => {
+      // Claimed first, in the same transaction as the booking: a second press waits here, then finds it already converted.
+      const claim = await tx.itinerary.updateMany({ where: { id, status: { not: "CONVERTED" } }, data: { status: "CONVERTED" } });
+      if (claim.count === 0) throw AppError.conflict("This quotation has already been converted");
+      const made = await this.bookings.createRecord(actor, input, tx, { quoted: true, surcharge: Math.max(0, gap) });
+      await tx.itinerary.update({ where: { id }, data: { convertedBookingId: made.id } });
+      await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.converted", entityType: "Itinerary", entityId: id, after: { bookingId: made.id } }, tx);
+      return made;
     });
-    await this.prisma.itinerary.update({ where: { id }, data: { status: "CONVERTED", convertedBookingId: booking.id } });
-    await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.converted", entityType: "Itinerary", entityId: id, after: { bookingId: booking.id } });
-    return { itinerary: await this.detail(id), bookingId: booking.id };
+    return { itinerary: await this.detail(id, actor), bookingId: booking.id };
   }
 
   /** From the B2C portal: the customer isn't happy with a shared plan and asks for it to be revised. */
@@ -400,43 +508,92 @@ export class ItinerariesService {
 
   // ─── Public side (the customer's link) ────────────────────────────────────
 
-  async viewByToken(token: string): Promise<PublicItinerary> {
+  /**
+   * The proposal the customer opens. Each visit is logged (time and device, never an IP); the owner is told when it is first opened and
+   * when the customer comes back after a day. `preview` is staff looking at their own proposal: nothing is counted or announced.
+   */
+  async viewByToken(token: string, options: { userAgent?: string; preview?: boolean } = {}): Promise<PublicItinerary> {
     const itinerary = await this.findByToken(token);
-    // Count the visit, and let the team know the first time the customer opens it.
-    const updated = await this.prisma.itinerary.update({ where: { id: itinerary.id }, data: { viewCount: { increment: 1 }, lastViewedAt: new Date() } });
-    if (itinerary.viewCount === 0 && (itinerary.leadId || itinerary.customerId)) {
-      await this.activities.record({ entityType: itinerary.leadId ? "LEAD" : "CUSTOMER", entityId: (itinerary.leadId ?? itinerary.customerId)!, customerId: itinerary.customerId, leadId: itinerary.leadId, type: "SYSTEM", body: `Customer opened quotation ${itinerary.refNo}` });
+    if (options.preview) return this.toPublic(itinerary);
+
+    const now = new Date();
+    const returning = itinerary.viewCount > 0;
+    const quietSince = itinerary.lastViewAlertAt ? now.getTime() - itinerary.lastViewAlertAt.getTime() : Infinity;
+    const alert = (!returning || quietSince > DAY) && itinerary.status === "SHARED";
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.itinerary.update({ where: { id: itinerary.id }, data: { viewCount: { increment: 1 }, lastViewedAt: now, ...(alert ? { lastViewAlertAt: now } : {}) } }),
+      this.prisma.itineraryView.create({ data: { itineraryId: itinerary.id, device: describeDevice(options.userAgent) } }),
+    ]);
+    if (!returning && (itinerary.leadId || itinerary.customerId)) {
+      await this.timeline(itinerary, `Customer opened quotation ${itinerary.refNo}`);
     }
+    if (alert) await this.notifyOwner(itinerary, (url, customerName) => emails.proposalViewed({ title: itinerary.title, customerName, url, again: returning }));
     return this.toPublic(updated);
   }
 
-  async acceptByToken(token: string, name: string): Promise<PublicItinerary> {
+  async acceptByToken(token: string, input: { name: string }, meta: { ip?: string; userAgent?: string } = {}): Promise<PublicItinerary> {
     const itinerary = await this.findByToken(token);
     if (itinerary.status !== "SHARED") throw AppError.conflict(itinerary.status === "DRAFT" ? "This quotation isn't available" : "This quotation has already been accepted");
+    if (itinerary.declinedAt) throw AppError.conflict("This proposal was declined. Please ask us to send it again.");
     if (itinerary.validUntil && itinerary.validUntil < new Date()) throw AppError.conflict("This proposal has expired — please ask us to refresh it");
 
-    const updated = await this.prisma.itinerary.update({ where: { id: itinerary.id }, data: { status: "ACCEPTED", acceptedAt: new Date(), acceptedBy: name } });
-    if (itinerary.leadId || itinerary.customerId) {
-      await this.activities.record({ entityType: itinerary.leadId ? "LEAD" : "CUSTOMER", entityId: (itinerary.leadId ?? itinerary.customerId)!, customerId: itinerary.customerId, leadId: itinerary.leadId, type: "SYSTEM", body: `${name} accepted quotation ${itinerary.refNo}` });
-    }
-    await this.audit.record({ action: "itinerary.accepted", entityType: "Itinerary", entityId: itinerary.id, after: { acceptedBy: name } });
+    const updated = await this.prisma.itinerary.update({
+      where: { id: itinerary.id },
+      data: { status: "ACCEPTED", acceptedAt: new Date(), acceptedBy: input.name, acceptedIp: meta.ip?.slice(0, 64) ?? null, acceptedDevice: describeDevice(meta.userAgent) },
+    });
+    await this.timeline(itinerary, `${input.name} accepted quotation ${itinerary.refNo}`);
+    await this.audit.record({ action: "itinerary.accepted", entityType: "Itinerary", entityId: itinerary.id, after: { acceptedBy: input.name, ip: meta.ip ?? null } });
 
     const owner = itinerary.ownerId ? await this.prisma.user.findUnique({ where: { id: itinerary.ownerId }, select: { name: true, email: true } }) : null;
     const customer = await this.recipient(itinerary);
-    const message = emails.itineraryAcceptedToStaff({ title: itinerary.title, customerName: customer?.fullName ?? name, url: `${this.config.get("APP_URL")}/admin/itineraries/${itinerary.id}` });
+    const message = emails.itineraryAcceptedToStaff({ title: itinerary.title, customerName: customer?.fullName ?? input.name, url: `${this.config.get("APP_URL")}/admin/itineraries/${itinerary.id}` });
     if (owner) await this.mail.send({ ...message, to: owner.email, toName: owner.name, dedupeKey: `itinerary-accepted:${itinerary.id}:${owner.email}`, entityType: "Itinerary", entityId: itinerary.id });
     await this.mail.sendToStaff(["OPS_MANAGER"], () => ({ ...message, dedupeKey: undefined, entityType: "Itinerary", entityId: itinerary.id }));
     return this.toPublic(updated);
   }
 
+  /** The customer turns the proposal down. It stays on record (and the lead stays open) so the team can follow up; sharing it again clears it. */
+  async declineByToken(token: string, reason: string | null): Promise<PublicItinerary> {
+    const itinerary = await this.findByToken(token);
+    if (itinerary.status !== "SHARED") throw AppError.conflict("This quotation can no longer be declined");
+    if (itinerary.declinedAt) return this.toPublic(itinerary);
+    const updated = await this.prisma.itinerary.update({ where: { id: itinerary.id }, data: { declinedAt: new Date(), declineReason: reason } });
+    await this.timeline(itinerary, `Customer declined quotation ${itinerary.refNo}${reason ? `: ${reason}` : ""}`);
+    await this.audit.record({ action: "itinerary.declined", entityType: "Itinerary", entityId: itinerary.id, after: { reason } });
+    await this.notifyOwner(itinerary, (url, customerName) => emails.proposalDeclined({ title: itinerary.title, customerName, url, reason }));
+    return this.toPublic(updated);
+  }
+
+  /** The customer asks for changes from the link itself (the B2C portal has the same request). */
+  async requestChangesByToken(token: string, message: string): Promise<PublicItinerary> {
+    const itinerary = await this.findByToken(token);
+    if (itinerary.status !== "SHARED") throw AppError.conflict("Changes can only be requested on a shared proposal");
+    const updated = await this.prisma.itinerary.update({ where: { id: itinerary.id }, data: { changesRequestedAt: new Date(), changesRequestNote: message } });
+    await this.timeline(itinerary, `Customer asked for changes to quotation ${itinerary.refNo}: ${message}`);
+    await this.audit.record({ action: "itinerary.changes_requested", entityType: "Itinerary", entityId: itinerary.id, after: { message } });
+    await this.notifyOwner(itinerary, (url, customerName) => emails.itineraryChangesToStaff({ customerName, title: itinerary.title, message, url }));
+    return this.toPublic(updated);
+  }
+
+  /** The quotation behind a customer's link, in the staff form: what the public PDF is made from. */
+  async detailForToken(token: string): Promise<ItineraryDetail> {
+    return this.detail((await this.findByToken(token)).id);
+  }
+
   private async toPublic(i: Itinerary): Promise<PublicItinerary> {
-    const [customer, setting] = await Promise.all([
+    const [customer, profile, manager] = await Promise.all([
       this.recipient(i),
-      this.prisma.setting.findUnique({ where: { key: "company.profile" } }),
+      this.company.get(),
+      i.relationshipManagerId ?? i.ownerId ? this.prisma.user.findUnique({ where: { id: (i.relationshipManagerId ?? i.ownerId)! }, select: { name: true, phone: true, email: true } }) : null,
     ]);
-    const company = (setting?.value ?? {}) as { name?: string; phones?: string[]; email?: string };
+    const bank = profile.bank;
+    const hasBank = Boolean(bank.beneficiary || bank.bankName || bank.accountNo || bank.ifsc || profile.upiId);
+    const schedule = ((i.paymentSchedule as unknown as PaymentScheduleItem[]) ?? []).map((p) => ({ label: p.label, dueDate: p.dueDate ?? null, amount: p.amount }));
     return {
       title: i.title,
+      subject: i.subject,
+      description: i.quoteDescription,
+      notes: i.quoteNotes,
       productType: i.productType,
       destination: i.destination,
       travelFrom: toDateOnly(i.travelFrom),
@@ -444,19 +601,59 @@ export class ItinerariesService {
       adults: i.adults,
       children: i.children,
       days: (i.days as unknown as ItineraryDay[]) ?? [],
-      lines: (i.lines as unknown as ItineraryLine[]) ?? [],
+      lines: withoutCost((i.lines as unknown as QuoteLine[]) ?? []),
+      adjustment: i.adjustment,
+      flights: (i.flights as unknown as FlightSegment[]) ?? [],
+      hotels: (i.hotels as unknown as HotelStay[]) ?? [],
+      hotelDistanceLabel: /makkah|madinah|mecca|medina|umrah|hajj/i.test(`${i.destination ?? ""} ${i.title}`) ? "From Haram" : "Distance",
+      paymentSchedule: schedule,
+      fullPaymentDueDate: toDateOnly(i.fullPaymentDueDate),
+      showBreakup: i.showBreakup,
       inclusions: i.inclusions,
       exclusions: i.exclusions,
       terms: i.terms,
+      // The stored total, the same figure the PDF and the booking use: discounts, tax and the adjustment are already in it.
       totalPrice: i.totalPrice,
       currency: i.currency,
       status: i.status,
       validUntil: toIso(i.validUntil),
       expired: i.status === "SHARED" && !!i.validUntil && i.validUntil < new Date(),
+      declined: i.status === "SHARED" && i.declinedAt !== null,
+      changesRequested: i.status === "SHARED" && i.changesRequestedAt !== null,
       acceptedAt: toIso(i.acceptedAt),
+      acceptedBy: i.acceptedBy,
       customerName: customer?.fullName ?? null,
-      company: { name: company.name ?? "Mashkoor International Tourism", phones: company.phones ?? [], email: company.email ?? null },
+      deposit: await this.publicDeposit(i),
+      consultant: manager ? { name: manager.name, phone: manager.phone, email: manager.email } : null,
+      bank: hasBank ? { beneficiary: bank.beneficiary, bankName: bank.bankName, accountNo: bank.accountNo, ifsc: bank.ifsc, upiId: profile.upiId } : null,
+      company: { name: profile.name, phones: profile.phones, email: profile.email, address: profile.address, logoDataUrl: profile.logoDataUrl, gstin: profile.gstin },
     };
+  }
+
+  /** The deposit button on the accepted proposal: only while a link is waiting to be paid, or once it has been. */
+  private async publicDeposit(i: Itinerary): Promise<PublicItinerary["deposit"]> {
+    if (i.status !== "ACCEPTED" && i.status !== "CONVERTED") return null;
+    const link = await this.paymentLinks.depositFor(i.id);
+    if (!link) return null;
+    return { amount: link.amount, url: link.url, paid: link.status === "PAID" };
+  }
+
+  /** A line on the lead's (or else the customer's) timeline. */
+  private async timeline(i: { leadId: string | null; customerId: string | null }, body: string) {
+    if (!i.leadId && !i.customerId) return;
+    await this.activities.record({ entityType: i.leadId ? "LEAD" : "CUSTOMER", entityId: (i.leadId ?? i.customerId)!, customerId: i.customerId, leadId: i.leadId, type: "SYSTEM", body });
+  }
+
+  /** Tells whoever owns the quotation, or the ops managers when nobody does. A failed email never fails what the customer did. */
+  private async notifyOwner(i: Itinerary, build: (url: string, customerName: string) => ReturnType<typeof emails.proposalViewed>) {
+    try {
+      const message = build(`${this.config.get("APP_URL")}/admin/itineraries/${i.id}`, (await this.recipient(i))?.fullName ?? "The customer");
+      const owner = i.ownerId ? await this.prisma.user.findUnique({ where: { id: i.ownerId }, select: { name: true, email: true } }) : null;
+      if (owner) await this.mail.send({ ...message, to: owner.email, toName: owner.name, entityType: "Itinerary", entityId: i.id });
+      else await this.mail.sendToStaff(["OPS_MANAGER"], () => ({ ...message, entityType: "Itinerary", entityId: i.id }));
+    } catch (error) {
+      this.logger.warn(`Could not notify about quotation ${i.refNo}: ${error instanceof Error ? error.message : error}`);
+    }
   }
 
   // ─── Helpers ──────────────────────────────────────────────────────────────
@@ -486,7 +683,64 @@ export class ItinerariesService {
     return itinerary;
   }
 
-  private async detail(id: string) {
-    return this.toDetail(await this.prisma.itinerary.findUniqueOrThrow({ where: { id }, include }));
+  /** Without an `actor` (the customer's link, the portal) cost is always left out. */
+  private async detail(id: string, actor?: RequestUser): Promise<ItineraryDetail> {
+    const row = await this.prisma.itinerary.findUniqueOrThrow({ where: { id }, include });
+    return { ...this.toDetail(row, actor ? this.canSeeCost(actor) : false), deposit: await this.depositInfo(row) };
+  }
+
+  /** What to ask as a deposit: the quotation's first instalment when it lists one, else the company's default percentage of the total. */
+  depositSuggestion(i: { totalPrice: number; paymentSchedule: unknown }, depositPercent: number): { amount: number; source: DepositSource } {
+    const first = ((i.paymentSchedule as PaymentScheduleItem[]) ?? []).find((p) => p.amount > 0);
+    if (first) return { amount: Math.min(first.amount, i.totalPrice), source: "schedule" };
+    return { amount: Math.min(i.totalPrice, Math.max(1, Math.round((i.totalPrice * depositPercent) / 100))), source: "percent" };
+  }
+
+  private async depositInfo(i: Itinerary): Promise<ItineraryDetail["deposit"]> {
+    if (i.status !== "ACCEPTED" && i.status !== "CONVERTED") return null;
+    const [profile, link] = await Promise.all([this.company.get(), this.paymentLinks.depositFor(i.id)]);
+    const { token: _token, ...row } = link ?? ({} as never);
+    return { suggested: this.depositSuggestion(i, profile.depositPercent), link: link ? (row as PaymentLinkRow) : null, bookingId: i.convertedBookingId };
+  }
+
+  /**
+   * "Create booking and send deposit link", in one go for an accepted proposal: makes the booking if there is none yet, asks for the deposit
+   * (the suggested amount unless staff change it) through a payment link, and emails it to the customer. Safe to repeat: the booking is made once
+   * and an unexpired link for the same amount is reused. If a later step fails the earlier ones stand, and pressing again carries on.
+   */
+  async collectDeposit(actor: RequestUser, id: string, input: ItineraryDepositInput): Promise<{ itinerary: ItineraryDetail; link: PaymentLinkRow; bookingId: string; emailed: boolean; reason?: string }> {
+    const itinerary = await this.findAccessible(actor, id, "update");
+    if (itinerary.status !== "ACCEPTED" && itinerary.status !== "CONVERTED") throw AppError.conflict("The customer hasn't accepted this proposal yet");
+    // Checked before anything is created, so someone who can't collect payments doesn't end up with a booking and no link.
+    if (!this.abilities.forUser(actor).can("collect", "Booking")) throw AppError.forbidden("You don't have permission to collect payments");
+
+    let bookingId = itinerary.convertedBookingId;
+    if (itinerary.status === "ACCEPTED") bookingId = (await this.convertToBooking(actor, id)).bookingId;
+    if (!bookingId) throw AppError.conflict("This quotation has no booking to collect a deposit for");
+
+    const profile = await this.company.get();
+    const amount = input.amount ?? this.depositSuggestion(itinerary, profile.depositPercent).amount;
+    const link = await this.paymentLinks.createForItinerary(actor, { bookingId, itineraryId: id, amount, note: `Deposit for ${itinerary.refNo}` });
+    await this.timeline(itinerary, `Deposit link for ₹${link.amount.toLocaleString("en-IN")} created for quotation ${itinerary.refNo}`);
+    await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.deposit_link", entityType: "Itinerary", entityId: id, after: { bookingId, amount: link.amount, linkId: link.id } });
+
+    let emailed = false;
+    let reason: string | undefined;
+    if (input.send) {
+      const customer = await this.recipient(itinerary);
+      if (!customer?.email) reason = "This customer has no email address on file";
+      else {
+        const bank = profile.bank;
+        await this.mail.send({
+          ...emails.proposalDeposit({ customerName: customer.fullName, title: itinerary.title, amount: link.amount, total: itinerary.totalPrice, payUrl: link.url, expiresAt: new Date(link.expiresAt), bank: { beneficiary: bank.beneficiary, bankName: bank.bankName, accountNo: bank.accountNo, ifsc: bank.ifsc, upiId: profile.upiId } }),
+          to: customer.email,
+          toName: customer.fullName,
+          entityType: "Itinerary",
+          entityId: id,
+        });
+        emailed = true;
+      }
+    }
+    return { itinerary: await this.detail(id, actor), link, bookingId, emailed, ...(reason ? { reason } : {}) };
   }
 }

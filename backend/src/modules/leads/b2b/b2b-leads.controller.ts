@@ -5,7 +5,7 @@ import type { RequestUser } from "../../../core/auth/request-user";
 import { ZodPipe } from "../../../core/http/zod.pipe";
 import { LeadsService } from "../domain/leads.service";
 
-/** `/api/v1/b2b/leads` — enquiries this agency has raised with Mashkoor. */
+/** `/api/v1/b2b/leads` — enquiries this agency has raised with the company. */
 @PortalController("b2b", "leads")
 export class B2BLeadsController {
   constructor(private readonly leads: LeadsService) {}

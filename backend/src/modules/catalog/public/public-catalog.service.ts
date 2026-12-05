@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { PRODUCT_TYPE_LABELS, type PackageDayPlan, type PackageHotelStay, type PackagePriceTier } from "@mashkoor/shared";
+import { PRODUCT_TYPE_LABELS, type PackageDayPlan, type PackageHotelStay, type PackagePriceTier, calendarDate } from "@mashkoor/shared";
 import type { Destination, Faq, Package, PackageDeparture, Testimonial } from "@prisma/client";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 
@@ -127,7 +127,7 @@ export class PublicCatalogService {
   async getPackage(slug: string): Promise<SitePackage | null> {
     const row = await this.prisma.package.findFirst({
       where: { slug, published: true },
-      include: { destination: { select: { slug: true } }, departures: { where: { active: true, departureDate: { gte: new Date() } }, orderBy: { departureDate: "asc" } } },
+      include: { destination: { select: { slug: true } }, departures: { where: { active: true, departureDate: { gte: calendarDate() } }, orderBy: { departureDate: "asc" } } },
     });
     return row ? this.toPackage(row) : null;
   }

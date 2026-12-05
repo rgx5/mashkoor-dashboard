@@ -7,7 +7,7 @@ import { ZodPipe } from "../../../core/http/zod.pipe";
 import { LeadIntakeService } from "../domain/lead-intake.service";
 
 /**
- * `POST /api/v1/public/enquiries` — called server-side by the website (mashkoor-website).
+ * `POST /api/v1/public/enquiries` — called server-side by the website (`website/`).
  * Returns only a reference number; never internal IDs or owner details.
  */
 @ApiTags("public · enquiries")

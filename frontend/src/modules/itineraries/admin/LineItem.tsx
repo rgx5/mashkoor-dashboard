@@ -1,4 +1,4 @@
-import { BASE_CURRENCY, describeLine, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, lineMultiplier, lineTotal, ratedUnitPrice, type CurrencyRow, type ItineraryLine, type ItineraryLineKind, type ProductType } from "@mashkoor/shared";
+import { BASE_CURRENCY, describeLine, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, lineMultiplier, lineTotal, ratedUnitPrice, type CurrencyRow, type ItineraryLineKind, type ProductType, type QuoteLine } from "@mashkoor/shared";
 import { AlertCircle, BedDouble, Bus, ChevronDown, Copy, FileCheck2, Package, Plane, Trash2, Utensils, type LucideIcon } from "lucide-react";
 import { formatINR } from "@/core/format";
 import { cn } from "@/core/ui/cn";
@@ -20,7 +20,7 @@ export const KIND_TONE: Record<ItineraryLineKind, string> = {
 const iconButton = "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white text-ink-700 transition hover:bg-plum-50 disabled:opacity-40 disabled:hover:bg-white";
 
 /** What is still missing on a line, in words — shown in the collapsed header so nothing is saved half-filled by accident. */
-export function lineProblem(l: ItineraryLine): string | null {
+export function lineProblem(l: QuoteLine): string | null {
   if (!l.description.trim()) return "Needs details";
   if (!l.unitPrice) return "No price";
   return null;
@@ -29,14 +29,15 @@ export function lineProblem(l: ItineraryLine): string | null {
 interface Props {
   index: number;
   count: number;
-  line: ItineraryLine;
+  line: QuoteLine;
+  showCost: boolean;
   open: boolean;
   bad: boolean;
   canEdit: boolean;
   productType: ProductType;
   currencies: CurrencyRow[];
   onToggle: () => void;
-  onChange: (changes: Partial<ItineraryLine>) => void;
+  onChange: (changes: Partial<QuoteLine>) => void;
   onRemove: () => void;
   onDuplicate: () => void;
   onMove: (by: -1 | 1) => void;
@@ -46,9 +47,9 @@ interface Props {
  * A priced line on a quotation. Collapsed it is a single row — number, type, what it is, quantity × price, total — so a long
  * quotation can be scanned and reordered; opened it shows the fields grouped as Item, then Price.
  */
-export function LineItem({ index, count, line: l, open, bad, canEdit, productType, currencies, onToggle, onChange: apply, onRemove, onDuplicate, onMove }: Props) {
+export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, productType, currencies, onToggle, onChange: apply, onRemove, onDuplicate, onMove }: Props) {
   // A hotel or meals line priced per night / per day re-works its unit price whenever the rate or the length of stay changes.
-  const onChange = (changes: Partial<ItineraryLine>) => {
+  const onChange = (changes: Partial<QuoteLine>) => {
     const merged = { ...l, ...changes };
     const rated = ratedUnitPrice(merged);
     apply(rated !== null && rated !== merged.unitPrice ? { ...changes, unitPrice: rated } : changes);
@@ -222,11 +223,21 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, productTyp
               <Field label="Tax (%)">
                 <input aria-label="Tax percent" type="number" min={0} max={100} step="0.1" className={inputClass} disabled={!canEdit} value={l.taxPercent ?? 0} onChange={(e) => onChange({ taxPercent: Number(e.target.value) })} />
               </Field>
+              <Field label="SAC" hint="For GST invoices">
+                <input aria-label="SAC code" inputMode="numeric" maxLength={8} className={inputClass} disabled={!canEdit} value={l.sac ?? ""} onChange={(e) => onChange({ sac: e.target.value.replace(/\D/g, "") || null })} />
+              </Field>
               <div className={cn("flex flex-col justify-end rounded-lg border border-plum-200 bg-white px-3.5 py-2", foreign || rated ? "" : "sm:col-start-4")}>
                 <span className="text-[11px] font-semibold tracking-wide text-ink-500 uppercase">Line total</span>
                 <span className="text-lg font-semibold text-ink-900">{formatINR(total)}</span>
               </div>
             </div>
+            {showCost && (
+              <div className="grid grid-cols-2 gap-3 border-t border-dashed border-line pt-3 sm:grid-cols-4">
+                <Field label="Our cost per unit (₹)" hint="Hidden from the customer. 0 if none; blank takes it from inventory.">
+                  <input aria-label="Our cost per unit (₹)" type="number" min={0} className={inputClass} disabled={!canEdit} value={l.unitCost ?? ""} onChange={(e) => onChange({ unitCost: e.target.value === "" ? null : Number(e.target.value) })} />
+                </Field>
+              </div>
+            )}
           </section>
         </div>
       )}

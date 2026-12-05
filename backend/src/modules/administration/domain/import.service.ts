@@ -1,7 +1,10 @@
 import { Injectable } from "@nestjs/common";
 import {
+  contactInputSchema,
   customerInputSchema,
+  importHeaderLookup,
   leadInputSchema,
+  CONTACT_TYPES,
   LEAD_SOURCES,
   PRODUCT_TYPES,
   CUSTOMER_TYPES,
@@ -15,6 +18,7 @@ import type { ZodError } from "zod";
 import type { RequestUser } from "../../../core/auth/request-user";
 import { AppError } from "../../../core/http/app-error";
 import { AbilityFactory } from "../../../core/rbac/ability.factory";
+import { ContactsService } from "../../contacts/domain/contacts.service";
 import { CustomersService } from "../../customers/domain/customers.service";
 import { LeadsService } from "../../leads/domain/leads.service";
 
@@ -26,24 +30,15 @@ interface Check {
   create?: () => Promise<unknown>;
 }
 
-/** Header spellings people actually use → the field we mean. Compared after lowercasing and dropping non-letters. */
-const HEADERS: Record<string, string> = {
-  fullname: "name", name: "name", customername: "name", contactname: "name", contact: "name",
-  phone: "phone", mobile: "phone", mobileno: "phone", mobilenumber: "phone", phoneno: "phone", phonenumber: "phone", contactno: "phone", whatsapp: "phone",
-  altphone: "altPhone", alternatephone: "altPhone", altmobile: "altPhone",
-  email: "email", emailid: "email", emailaddress: "email",
-  city: "city", state: "state",
-  type: "type", customertype: "type",
-  source: "source", leadsource: "source",
-  tags: "tags", notes: "notes", remarks: "notes", requirements: "notes", requirement: "notes",
-  destination: "destination", trip: "productType", triptype: "productType", producttype: "productType", service: "productType",
-  adults: "adults", children: "children", priority: "priority",
-};
+const lookups = new Map<ImportEntity, Map<string, string>>();
 
-const canonical = (raw: Row): Row => {
+/** Re-keys a row by field (name, phone …). Rows from the dashboard's mapping screen already use field keys; older API callers may use the file's own headings, so both are understood. */
+const canonical = (entity: ImportEntity, raw: Row): Row => {
+  let lookup = lookups.get(entity);
+  if (!lookup) lookups.set(entity, (lookup = importHeaderLookup(entity)));
   const out: Row = {};
   for (const [key, value] of Object.entries(raw)) {
-    const field = HEADERS[key.toLowerCase().replace(/[^a-z]/g, "")];
+    const field = lookup.get(key.toLowerCase().replace(/[^a-z]/g, ""));
     if (field && value != null && String(value).trim() !== "") out[field] ??= String(value).trim();
   }
   return out;
@@ -57,27 +52,30 @@ const enumValue = <T extends string>(value: string | null | undefined, allowed: 
 
 const messages = (error: ZodError) => error.issues.map((i) => `${i.path.join(".") || "row"}: ${i.message}`);
 
-/** M15 · CSV import of customers and leads: validate every row first (preview), then create the good ones. */
+/** M15 · Spreadsheet import of customers, leads and contacts: validate every row first (preview), then create the good ones. */
 @Injectable()
 export class ImportService {
   constructor(
     private readonly abilities: AbilityFactory,
     private readonly customers: CustomersService,
     private readonly leads: LeadsService,
+    private readonly contacts: ContactsService,
   ) {}
 
   async run(actor: RequestUser, request: ImportRequest): Promise<ImportResult> {
     const ability = this.abilities.forUser(actor);
-    if (!ability.can("create", request.entity === "customers" ? "Customer" : "Lead")) throw AppError.forbidden();
+    const subject = { customers: "Customer", leads: "Lead", contacts: "Contact" } as const;
+    if (!ability.can("create", subject[request.entity])) throw AppError.forbidden();
 
     const seen = new Set<string>();
     const rows: ImportRowResult[] = [];
     const creators: { index: number; create: () => Promise<unknown> }[] = [];
 
     for (const [i, raw] of request.rows.entries()) {
-      const row = canonical(raw);
+      const row = canonical(request.entity, raw);
       const line = i + 1;
-      const result = request.entity === "customers" ? await this.checkCustomer(actor, row, seen) : this.checkLead(actor, row, seen);
+      const result =
+        request.entity === "customers" ? await this.checkCustomer(actor, row, seen) : request.entity === "leads" ? this.checkLead(actor, row, seen) : await this.checkContact(actor, row, seen);
       rows.push({ line, status: result.status, label: result.label, errors: result.errors });
       if (result.status === "valid" && result.create) creators.push({ index: rows.length - 1, create: result.create });
     }
@@ -169,4 +167,33 @@ export class ImportService {
     seen.add(parsed.data.phone);
     return { status: "valid", label, errors: [], create: () => this.leads.create(actor, parsed.data) };
   }
-}
+
+  private async checkContact(actor: RequestUser, row: Row, seen: Set<string>): Promise<Check> {
+    const label = row.name ?? row.phone ?? row.email ?? "(blank row)";
+    const type = enumValue(row.type, CONTACT_TYPES, "GENERAL");
+    const problems: string[] = [];
+    if (typeof type === "object") problems.push(`type: "${type.invalid}" isn't one of ${CONTACT_TYPES.join(", ")}`);
+
+    const parsed = contactInputSchema.safeParse({
+      name: row.name ?? "",
+      phone: row.phone,
+      altPhone: row.altPhone,
+      email: row.email,
+      company: row.company,
+      designation: row.designation,
+      city: row.city,
+      state: row.state,
+      notes: row.notes,
+      type: typeof type === "string" ? type : undefined,
+    });
+    if (!parsed.success) problems.push(...messages(parsed.error));
+    if (problems.length || !parsed.success) return { status: "invalid", label, errors: problems };
+
+    const data = parsed.data;
+    const keys = [data.phone, data.email?.toLowerCase()].filter((k): k is string => Boolean(k));
+    if (keys.some((k) => seen.has(k))) return { status: "duplicate", label, errors: ["Repeated in this file"] };
+    keys.forEach((k) => seen.add(k));
+    const existing = await this.contacts.findDuplicate(data.phone, data.email);
+    if (existing) return { status: "duplicate", label, errors: [`Already a contact: ${existing.name}`] };
+    return { status: "valid", label, errors: [], create: () => this.contacts.create(actor, data) };
+  }}

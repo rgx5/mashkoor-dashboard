@@ -34,7 +34,7 @@ Requirements: Node 22+, pnpm 10, Docker Desktop.
 
 ```bash
 pnpm install
-pnpm db:up                                   # Postgres :5433, Redis :6380, Mailpit :8025
+pnpm db:up                                   # Postgres :5434, Redis :6381, Mailpit :8026
 cp backend/.env.example backend/.env         # then set the secrets
 pnpm --filter @mashkoor/shared build
 pnpm db:migrate                              # creates tables

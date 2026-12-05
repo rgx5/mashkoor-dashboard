@@ -185,7 +185,7 @@ export function InventoryPicker({
                     type="button"
                     size="sm"
                     onClick={() => {
-                      onPick({ vehicle: t.vehicleType, from: t.fromPlace, to: t.toPlace }, t.price);
+                      onPick({ vehicle: t.vehicleType, from: t.fromPlace, to: t.toPlace, transportId: t.id }, t.price);
                       setOpen(false);
                     }}
                   >

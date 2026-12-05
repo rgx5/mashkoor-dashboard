@@ -55,8 +55,12 @@ export class AccessTokenGuard implements CanActivate {
       throw AppError.unauthenticated("Your access changed. Please sign in again.");
     }
 
+    // Signing out, or ending the session from another device, stops this token too.
+    if (claims.sid && !(await this.authState.sessionLive(claims.sid))) throw AppError.unauthenticated("This session has ended. Please sign in again.");
+
     req.user = {
       id: claims.sub,
+      sessionId: claims.sid,
       portal: claims.aud,
       role: claims.role,
       partnerId: claims.partnerId ?? null,

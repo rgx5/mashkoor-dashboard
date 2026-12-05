@@ -1,3 +1,4 @@
+import { addDaysYmd, daysOverdue, istYmd } from "@mashkoor/shared";
 import { HttpStatus, Injectable } from "@nestjs/common";
 import { accessibleBy } from "@casl/prisma";
 import {
@@ -8,23 +9,28 @@ import {
   PRODUCT_TYPE_LABELS,
   REPORT_INFO,
   TRIP_TYPE_LABELS,
+  type BookingStatus,
   type LeadSource,
   type LeadStage,
+  type ProductType,
   type ReportName,
   type ReportQuery,
   type ReportResult,
+  type TripType,
 } from "@mashkoor/shared";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { toDateOnly } from "../../common/serialize";
 import { loadUserRefs } from "../../common/user-refs";
 import type { RequestUser } from "../../core/auth/request-user";
 import { AppError } from "../../core/http/app-error";
 import { PrismaService } from "../../core/prisma/prisma.service";
+import { BOOKING_SCOPE, INVOICE_SCOPE, scopeSql, sqlAnd, sqlDate, sqlIstDay, sqlMoment, toNumber } from "../../core/prisma/raw-sql";
 import { AbilityFactory } from "../../core/rbac/ability.factory";
+import { bookingMoneySql, sqlStatusIn, type BookingMoney } from "../finance/domain/money-sql";
+import { invoiceMoneySql, type InvoiceMoney } from "../invoices/domain/invoice-sql";
 
 const IST = "+05:30";
-const MS_DAY = 24 * 3600 * 1000;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => istYmd();
 const monthStart = () => `${today().slice(0, 8)}01`;
 
 interface Range {
@@ -34,11 +40,23 @@ interface Range {
   lte: Date;
 }
 
-type VerifiedPayments = { amount: number; direction: "COLLECTION" | "REFUND" }[];
-const netCollected = (payments: VerifiedPayments) => payments.reduce((sum, p) => sum + (p.direction === "COLLECTION" ? p.amount : -p.amount), 0);
-const percent = (part: number, whole: number) => (whole ? Math.round((part / whole) * 1000) / 10 : 0);
+interface Page {
+  page: number;
+  pageSize: number;
+}
 
-/** M14 · Reports. Every report returns the same table shape, so one screen renders (and exports) all of them. */
+const percent = (part: number, whole: number) => (whole ? Math.round((part / whole) * 1000) / 10 : 0);
+const limit = ({ page, pageSize }: Page) => Prisma.sql`LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`;
+const meta = ({ page, pageSize }: Page, total: number) => ({ page, pageSize, total });
+/** For reports that are a short summary table: everything is returned at once. */
+const whole = <T>(rows: T[]) => ({ rows, meta: { page: 1, pageSize: Math.max(1, rows.length), total: rows.length } });
+
+const NOT_SOLD = Prisma.sql`b."status"::text NOT IN ('CANCELLED', 'FAILED', 'INQUIRY')`;
+
+/**
+ * M14 · Reports. Every report returns the same table shape, so one screen renders (and exports) all of them. Totals,
+ * charts and pages are worked out by the database over every matching record.
+ */
 @Injectable()
 export class ReportsService {
   constructor(
@@ -51,14 +69,17 @@ export class ReportsService {
     const to = query.to ?? today();
     if (to < from) throw new AppError(HttpStatus.UNPROCESSABLE_ENTITY, ERROR_CODES.VALIDATION_FAILED, "The end date must be on or after the start date");
     const range: Range = { from, to, gte: new Date(`${from}T00:00:00.000${IST}`), lte: new Date(`${to}T23:59:59.999${IST}`) };
+    const page: Page = { page: query.page, pageSize: query.pageSize };
 
     switch (name) {
       case "sales":
-        return this.sales(actor, range);
+        return this.sales(actor, range, page);
       case "ageing":
-        return this.ageing(actor);
+        return this.ageing(actor, page);
+      case "overdue-invoices":
+        return this.overdueInvoices(actor, page);
       case "daybook":
-        return this.daybook(actor, range);
+        return this.daybook(actor, range, page);
       case "lead-sources":
         return this.leadSources(actor, range);
       case "staff-performance":
@@ -68,62 +89,68 @@ export class ReportsService {
       case "partner-activity":
         return this.partnerActivity(actor, range);
       case "upcoming-travel":
-        return this.upcomingTravel(actor);
+        return this.upcomingTravel(actor, page);
     }
+  }
+
+  /** Totals and the page of rows are read from one snapshot, so they describe the same records. */
+  private snapshot<T extends Prisma.PrismaPromise<unknown>[]>(...queries: [...T]) {
+    return this.prisma.$transaction(queries, { isolationLevel: "RepeatableRead" });
   }
 
   // ─── Sales register ───────────────────────────────────────────────────────
 
-  private async sales(actor: RequestUser, range: Range): Promise<ReportResult> {
+  private async sales(actor: RequestUser, range: Range, page: Page): Promise<ReportResult> {
     const ability = this.abilities.forUser(actor);
     if (!ability.can("collect", "Booking")) throw AppError.forbidden();
     // Cost and margin are manager-only, exactly as on the booking screens.
     const showCost = ability.can("manage", "Booking");
 
-    const bookings = await this.prisma.booking.findMany({
-      where: { AND: [accessibleBy(ability).Booking, { createdAt: { gte: range.gte, lte: range.lte }, status: { notIn: ["CANCELLED", "FAILED", "INQUIRY"] } }] },
-      include: {
-        customer: { select: { id: true, fullName: true } },
-        owner: { select: { name: true } },
-        payments: { where: { status: "VERIFIED" }, select: { amount: true, direction: true } },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 5000,
-    });
+    const where = sqlAnd([scopeSql(accessibleBy(ability).Booking, "b", BOOKING_SCOPE), Prisma.sql`b."createdAt" >= ${sqlMoment(range.gte)}`, Prisma.sql`b."createdAt" <= ${sqlMoment(range.lte)}`, NOT_SOLD]);
+    const sold = Prisma.sql`FROM (${bookingMoneySql(where, { customer: false })}) v`;
+    const [sums, days, found] = await this.snapshot(
+      this.prisma.$queryRaw<Record<"count" | "sell" | "cost" | "collected" | "due", bigint | null>[]>(
+        Prisma.sql`SELECT COUNT(*) AS count, SUM(v.sell) AS sell, SUM(v.cost) AS cost, SUM(v.collected) AS collected, SUM(GREATEST(0, v.sell - v.collected)) AS due ${sold}`,
+      ),
+      this.prisma.$queryRaw<{ day: Date; value: bigint }[]>(Prisma.sql`SELECT ${sqlIstDay(Prisma.sql`v."createdAt"`)} AS day, SUM(v.sell) AS value ${sold} GROUP BY 1 ORDER BY 1`),
+      this.prisma.$queryRaw<BookingMoney[]>(Prisma.sql`SELECT v.* FROM (${bookingMoneySql(where, { lookup: "each" })}) v ORDER BY v."createdAt" DESC, v.id ${limit(page)}`),
+    );
+    const owners = await loadUserRefs(this.prisma, found.map((b) => b.ownerId));
+    const sum = sums[0];
+    const count = toNumber(sum?.count);
 
-    const rows = bookings.map((b) => {
-      const collected = netCollected(b.payments);
+    const rows = found.map((b) => {
+      const collected = toNumber(b.collected);
       const row: Record<string, string | number | null> = {
         bookingId: b.id,
-        customerId: b.customer.id,
-        date: toDateOnly(b.createdAt),
+        customerId: b.customer_id,
+        date: istYmd(b.createdAt),
         refNo: b.refNo,
-        customer: b.customer.fullName,
-        type: PRODUCT_TYPE_LABELS[b.productType],
-        status: BOOKING_STATUS_LABELS[b.status],
-        owner: b.owner?.name ?? "Unassigned",
-        sell: b.totalSell,
+        customer: b.customer_name,
+        type: PRODUCT_TYPE_LABELS[b.product_type as ProductType],
+        status: BOOKING_STATUS_LABELS[b.status as BookingStatus],
+        owner: (b.ownerId && owners.get(b.ownerId)?.name) || "Unassigned",
+        sell: b.sell,
       };
       if (showCost) {
-        row.cost = b.totalCost;
-        row.margin = b.totalSell - b.totalCost;
+        row.cost = b.cost;
+        row.margin = b.sell - b.cost;
       }
       row.collected = collected;
-      row.due = Math.max(0, b.totalSell - collected);
+      row.due = Math.max(0, b.sell - collected);
       return row;
     });
-    const total = (key: string) => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0);
 
     return {
       name: "sales",
       title: REPORT_INFO.sales.title,
       period: { from: range.from, to: range.to },
       summary: [
-        { label: "Bookings", value: rows.length, kind: "number" },
-        { label: "Sales value", value: total("sell"), kind: "money" },
-        ...(showCost ? [{ label: "Margin", value: total("margin"), kind: "money" as const }] : []),
-        { label: "Collected", value: total("collected"), kind: "money" },
-        { label: "Outstanding", value: total("due"), kind: "money" },
+        { label: "Bookings", value: count, kind: "number" },
+        { label: "Sales value", value: toNumber(sum?.sell), kind: "money" },
+        ...(showCost ? [{ label: "Margin", value: toNumber(sum?.sell) - toNumber(sum?.cost), kind: "money" as const }] : []),
+        { label: "Collected", value: toNumber(sum?.collected), kind: "money" },
+        { label: "Outstanding", value: toNumber(sum?.due), kind: "money" },
       ],
       columns: [
         { key: "date", label: "Date", kind: "date" },
@@ -138,56 +165,38 @@ export class ReportsService {
         { key: "due", label: "Due", kind: "money" },
       ],
       rows,
+      meta: meta(page, count),
+      chart: days.map((d) => ({ key: toDateOnly(d.day)!, value: toNumber(d.value) })),
     };
   }
 
   // ─── Receivables ageing ───────────────────────────────────────────────────
 
-  private async ageing(actor: RequestUser): Promise<ReportResult> {
+  private async ageing(actor: RequestUser, page: Page): Promise<ReportResult> {
     const ability = this.abilities.forUser(actor);
     if (!ability.can("collect", "Booking")) throw AppError.forbidden();
 
-    const bookings = await this.prisma.booking.findMany({
-      where: { AND: [accessibleBy(ability).Booking, { status: { in: ["PENDING_PAYMENT", "IN_PROGRESS", "CONFIRMED", "COMPLETED"] } }] },
-      include: { customer: { select: { id: true, fullName: true, phone: true } }, payments: { where: { status: "VERIFIED" }, select: { amount: true, direction: true } } },
-      take: 5000,
-    });
-
-    const now = Date.now();
     const buckets = ["0–30 days", "31–60 days", "61–90 days", "90+ days"] as const;
     const bucketFor = (days: number) => buckets[days <= 30 ? 0 : days <= 60 ? 1 : days <= 90 ? 2 : 3];
-    const bucketTotals = new Map<string, number>(buckets.map((b) => [b, 0]));
 
-    const rows = bookings
-      .map((b) => {
-        const collected = netCollected(b.payments);
-        const ageDays = Math.floor((now - b.createdAt.getTime()) / MS_DAY);
-        return {
-          bookingId: b.id,
-          customerId: b.customer.id,
-          refNo: b.refNo,
-          customer: b.customer.fullName,
-          phone: b.customer.phone,
-          travelFrom: toDateOnly(b.travelFrom),
-          sell: b.totalSell,
-          collected,
-          due: b.totalSell - collected,
-          ageDays,
-          bucket: bucketFor(ageDays) as string,
-        };
-      })
-      .filter((row) => row.due > 0)
-      .sort((a, b) => b.ageDays - a.ageDays);
-    for (const row of rows) bucketTotals.set(row.bucket, (bucketTotals.get(row.bucket) ?? 0) + row.due);
+    const where = sqlAnd([scopeSql(accessibleBy(ability).Booking, "b", BOOKING_SCOPE), sqlStatusIn(["PENDING_PAYMENT", "IN_PROGRESS", "CONFIRMED", "COMPLETED"])]);
+    const age = Prisma.sql`FLOOR(EXTRACT(EPOCH FROM (${sqlMoment(new Date())} - v."createdAt")) / 86400)::int`;
+    const owing = Prisma.sql`FROM (SELECT v.*, ${age} AS age FROM (${bookingMoneySql(where)}) v WHERE v.sell > v.collected) o`;
+    const [grouped, found] = await this.snapshot(
+      this.prisma.$queryRaw<{ bucket: number; count: bigint; due: bigint }[]>(
+        Prisma.sql`SELECT CASE WHEN o.age <= 30 THEN 0 WHEN o.age <= 60 THEN 1 WHEN o.age <= 90 THEN 2 ELSE 3 END AS bucket, COUNT(*) AS count, SUM(o.sell - o.collected) AS due ${owing} GROUP BY 1`,
+      ),
+      this.prisma.$queryRaw<(BookingMoney & { age: number })[]>(
+        Prisma.sql`SELECT v.*, ${age} AS age FROM (${bookingMoneySql(where, { lookup: "each" })}) v WHERE v.sell > v.collected ORDER BY v."createdAt" ASC, v.id ${limit(page)}`,
+      ),
+    );
+    const totals = buckets.map((label, i) => ({ label, value: toNumber(grouped.find((g) => g.bucket === i)?.due) }));
 
     return {
       name: "ageing",
       title: REPORT_INFO.ageing.title,
       period: { from: today(), to: today() },
-      summary: [
-        { label: "Total outstanding", value: rows.reduce((sum, row) => sum + row.due, 0), kind: "money" },
-        ...buckets.map((b) => ({ label: b, value: bucketTotals.get(b) ?? 0, kind: "money" as const })),
-      ],
+      summary: [{ label: "Total outstanding", value: totals.reduce((sum, b) => sum + b.value, 0), kind: "money" }, ...totals.map((b) => ({ label: b.label, value: b.value, kind: "money" as const }))],
       columns: [
         { key: "refNo", label: "Booking", kind: "text" },
         { key: "customer", label: "Customer", kind: "text" },
@@ -199,33 +208,100 @@ export class ReportsService {
         { key: "ageDays", label: "Age (days)", kind: "number" },
         { key: "bucket", label: "Bucket", kind: "text" },
       ],
-      rows,
+      rows: found.map((b) => ({
+        bookingId: b.id,
+        customerId: b.customer_id,
+        refNo: b.refNo,
+        customer: b.customer_name,
+        phone: b.customer_phone,
+        travelFrom: toDateOnly(b.travelFrom),
+        sell: b.sell,
+        collected: toNumber(b.collected),
+        due: b.sell - toNumber(b.collected),
+        ageDays: b.age,
+        bucket: bucketFor(b.age) as string,
+      })),
+      meta: meta(page, grouped.reduce((sum, g) => sum + toNumber(g.count), 0)),
+      chart: totals.map((b) => ({ key: b.label, value: b.value })),
+    };
+  }
+
+  // ─── Overdue invoices ─────────────────────────────────────────────────────
+
+  /** Point in time: invoices past their due date with money owing, by how many days late (not by how old the booking is, like "ageing"). */
+  private async overdueInvoices(actor: RequestUser, page: Page): Promise<ReportResult> {
+    const ability = this.abilities.forUser(actor);
+    if (!ability.can("read", "Invoice")) throw AppError.forbidden();
+
+    const todayYmd = istYmd();
+    const buckets = ["1–7 days", "8–30 days", "31–60 days", "60+ days"] as const;
+    const bucketFor = (days: number) => buckets[days <= 7 ? 0 : days <= 30 ? 1 : days <= 60 ? 2 : 3];
+
+    const where = sqlAnd([scopeSql(accessibleBy(ability).Invoice, "i", INVOICE_SCOPE), Prisma.sql`i."status" = 'ISSUED'`, Prisma.sql`i."dueDate" < ${sqlDate(todayYmd)}`]);
+    const late = Prisma.sql`(${sqlDate(todayYmd)} - v."dueDate")`;
+    const owing = Prisma.sql`FROM (${invoiceMoneySql(where, todayYmd)}) v WHERE v.overdue`;
+    const [grouped, found] = await this.snapshot(
+      this.prisma.$queryRaw<{ bucket: number; count: bigint; due: bigint }[]>(
+        Prisma.sql`SELECT CASE WHEN ${late} <= 7 THEN 0 WHEN ${late} <= 30 THEN 1 WHEN ${late} <= 60 THEN 2 ELSE 3 END AS bucket, COUNT(*) AS count, SUM(v.balance) AS due ${owing} GROUP BY 1`,
+      ),
+      this.prisma.$queryRaw<InvoiceMoney[]>(Prisma.sql`SELECT v.* FROM (${invoiceMoneySql(where, todayYmd, "each")}) v WHERE v.overdue ORDER BY v."dueDate" ASC, v."createdAt" ASC, v.id ${limit(page)}`),
+    );
+    const totals = buckets.map((label, i) => ({ label, value: toNumber(grouped.find((g) => g.bucket === i)?.due) }));
+    const count = grouped.reduce((sum, g) => sum + toNumber(g.count), 0);
+
+    return {
+      name: "overdue-invoices",
+      title: REPORT_INFO["overdue-invoices"].title,
+      period: { from: todayYmd, to: todayYmd },
+      summary: [{ label: "Total overdue", value: totals.reduce((sum, b) => sum + b.value, 0), kind: "money" }, { label: "Invoices", value: count, kind: "number" }, ...totals.map((b) => ({ label: b.label, value: b.value, kind: "money" as const }))],
+      columns: [
+        { key: "refNo", label: "Invoice", kind: "text" },
+        { key: "customer", label: "Customer", kind: "text" },
+        { key: "phone", label: "Mobile", kind: "text" },
+        { key: "bookingRef", label: "Booking", kind: "text" },
+        { key: "dueDate", label: "Was due", kind: "date" },
+        { key: "total", label: "Invoice total", kind: "money" },
+        { key: "due", label: "Still owing", kind: "money" },
+        { key: "daysOverdue", label: "Days late", kind: "number" },
+        { key: "bucket", label: "Bucket", kind: "text" },
+      ],
+      rows: found.map((i) => {
+        const days = daysOverdue(toDateOnly(i.dueDate), todayYmd);
+        return { invoiceId: i.id, refNo: i.refNo, customerId: i.customer_id, customer: i.customer_name, phone: i.customer_phone, bookingRef: i.booking_ref, dueDate: toDateOnly(i.dueDate), total: toNumber(i.net), paid: toNumber(i.paid), due: toNumber(i.balance), daysOverdue: days, bucket: bucketFor(days) as string };
+      }),
+      meta: meta(page, count),
+      chart: totals.map((b) => ({ key: b.label, value: b.value })),
     };
   }
 
   // ─── Daybook ──────────────────────────────────────────────────────────────
 
-  private async daybook(actor: RequestUser, range: Range): Promise<ReportResult> {
+  private async daybook(actor: RequestUser, range: Range, page: Page): Promise<ReportResult> {
     const ability = this.abilities.forUser(actor);
     if (!ability.can("collect", "Booking")) throw AppError.forbidden();
 
-    const payments = await this.prisma.payment.findMany({
-      where: { AND: [{ booking: accessibleBy(ability).Booking }, { createdAt: { gte: range.gte, lte: range.lte } }] },
-      include: { booking: { select: { id: true, refNo: true, customer: { select: { fullName: true } } } } },
-      orderBy: { createdAt: "desc" },
-      take: 5000,
-    });
-    const users = await loadUserRefs(this.prisma, payments.map((p) => p.recordedById));
+    const where = sqlAnd([scopeSql(accessibleBy(ability).Booking, "b", BOOKING_SCOPE), Prisma.sql`p."createdAt" >= ${sqlMoment(range.gte)}`, Prisma.sql`p."createdAt" <= ${sqlMoment(range.lte)}`]);
+    const recorded = Prisma.sql`FROM "Payment" p JOIN "Booking" b ON b."id" = p."bookingId" JOIN "Customer" c ON c."id" = b."customerId" WHERE ${where}`;
+    const signed = Prisma.sql`CASE WHEN p."direction" = 'REFUND' THEN -p."amount" ELSE p."amount" END`;
+    const [grouped, days, found] = await this.snapshot(
+      this.prisma.$queryRaw<{ status: string; direction: string; method: string; amount: bigint; count: bigint; latest: Date }[]>(
+        Prisma.sql`SELECT p."status"::text AS status, p."direction"::text AS direction, p."method"::text AS method, SUM(p."amount") AS amount, COUNT(*) AS count, MAX(p."createdAt") AS latest ${recorded} GROUP BY 1, 2, 3`,
+      ),
+      // Net cash is money that actually moved: only verified payments and refunds.
+      this.prisma.$queryRaw<{ day: Date; value: bigint }[]>(Prisma.sql`SELECT ${sqlIstDay(Prisma.sql`p."createdAt"`)} AS day, SUM(${signed}) AS value ${recorded} AND p."status" = 'VERIFIED' GROUP BY 1 ORDER BY 1`),
+      this.prisma.$queryRaw<
+        { id: string; receiptNo: string; createdAt: Date; amount: number; direction: string; method: string; status: string; recordedById: string | null; booking_id: string; booking_ref: string; customer_name: string }[]
+      >(Prisma.sql`SELECT p."id", p."receiptNo", p."createdAt", p."amount", p."direction"::text AS direction, p."method"::text AS method, p."status"::text AS status, p."recordedById", b."id" AS booking_id, b."refNo" AS booking_ref, c."fullName" AS customer_name ${recorded} ORDER BY p."createdAt" DESC, p."id" ${limit(page)}`),
+    );
+    const users = await loadUserRefs(this.prisma, found.map((p) => p.recordedById));
 
-    type P = (typeof payments)[number];
-    const signed = (p: P) => (p.direction === "REFUND" ? -p.amount : p.amount);
-    const verified = payments.filter((p) => p.status === "VERIFIED");
-    const received = verified.filter((p) => p.direction === "COLLECTION").reduce((sum, p) => sum + p.amount, 0);
-    const refunded = verified.filter((p) => p.direction === "REFUND").reduce((sum, p) => sum + p.amount, 0);
-    const awaiting = payments.filter((p) => p.status === "PENDING").reduce((sum, p) => sum + signed(p), 0);
+    const total = (status: string, direction?: string) => grouped.filter((g) => g.status === status && (!direction || g.direction === direction)).reduce((sum, g) => sum + (direction ? 1 : g.direction === "REFUND" ? -1 : 1) * toNumber(g.amount), 0);
+    const received = total("VERIFIED", "COLLECTION");
+    const refunded = total("VERIFIED", "REFUND");
 
+    // Methods in the order the newest verified payment used them.
     const byMethod = new Map<string, number>();
-    for (const p of verified) byMethod.set(p.method, (byMethod.get(p.method) ?? 0) + signed(p));
+    for (const g of grouped.filter((g) => g.status === "VERIFIED").sort((a, b) => b.latest.getTime() - a.latest.getTime())) byMethod.set(g.method, (byMethod.get(g.method) ?? 0) + (g.direction === "REFUND" ? -1 : 1) * toNumber(g.amount));
     const methodLabel = (m: string) => m.replace("_", " ").toLowerCase();
 
     return {
@@ -236,7 +312,7 @@ export class ReportsService {
         { label: "Received", value: received, kind: "money" },
         { label: "Refunded", value: refunded, kind: "money" },
         { label: "Net (verified)", value: received - refunded, kind: "money" },
-        { label: "Awaiting verification", value: awaiting, kind: "money" },
+        { label: "Awaiting verification", value: total("PENDING"), kind: "money" },
         ...[...byMethod.entries()].map(([method, amount]) => ({ label: `via ${methodLabel(method)}`, value: amount, kind: "money" as const })),
       ],
       columns: [
@@ -250,18 +326,20 @@ export class ReportsService {
         { key: "status", label: "Status", kind: "text" },
         { key: "recordedBy", label: "Recorded by", kind: "text" },
       ],
-      rows: payments.map((p) => ({
-        bookingId: p.booking.id,
-        date: toDateOnly(p.createdAt),
+      rows: found.map((p) => ({
+        bookingId: p.booking_id,
+        date: istYmd(p.createdAt),
         receiptNo: p.receiptNo,
-        booking: p.booking.refNo,
-        customer: p.booking.customer.fullName,
+        booking: p.booking_ref,
+        customer: p.customer_name,
         method: methodLabel(p.method),
         type: p.direction === "REFUND" ? "Refund" : "Payment",
-        amount: signed(p),
+        amount: p.direction === "REFUND" ? -p.amount : p.amount,
         status: p.status.toLowerCase(),
         recordedBy: (p.recordedById && users.get(p.recordedById)?.name) || "—",
       })),
+      meta: meta(page, grouped.reduce((sum, g) => sum + toNumber(g.count), 0)),
+      chart: days.map((d) => ({ key: toDateOnly(d.day)!, value: toNumber(d.value) })),
     };
   }
 
@@ -271,32 +349,30 @@ export class ReportsService {
     const ability = this.abilities.forUser(actor);
     if (!ability.can("read", "Lead")) throw AppError.forbidden();
 
-    const leads = await this.prisma.lead.findMany({
-      where: { AND: [accessibleBy(ability).Lead, { createdAt: { gte: range.gte, lte: range.lte } }] },
-      select: { source: true, stage: true },
-    });
+    const grouped = await this.prisma.lead.groupBy({ by: ["source", "stage"], where: { AND: [accessibleBy(ability).Lead, { createdAt: { gte: range.gte, lte: range.lte } }] }, _count: true });
 
     const bySource = new Map<LeadSource, { total: number; won: number; lost: number }>();
-    for (const lead of leads) {
-      const row = bySource.get(lead.source) ?? { total: 0, won: 0, lost: 0 };
-      row.total++;
-      if (lead.stage === "WON") row.won++;
-      if (lead.stage === "LOST") row.lost++;
-      bySource.set(lead.source, row);
+    for (const g of grouped) {
+      const row = bySource.get(g.source) ?? { total: 0, won: 0, lost: 0 };
+      row.total += g._count;
+      if (g.stage === "WON") row.won += g._count;
+      if (g.stage === "LOST") row.lost += g._count;
+      bySource.set(g.source, row);
     }
     const rows = [...bySource.entries()]
       .map(([source, v]) => ({ sourceKey: source, source: LEAD_SOURCE_LABELS[source], total: v.total, open: v.total - v.won - v.lost, won: v.won, lost: v.lost, conversion: percent(v.won, v.total) }))
-      .sort((a, b) => b.total - a.total);
+      .sort((a, b) => b.total - a.total || a.source.localeCompare(b.source));
     const won = rows.reduce((sum, row) => sum + row.won, 0);
+    const total = rows.reduce((sum, row) => sum + row.total, 0);
 
     return {
       name: "lead-sources",
       title: REPORT_INFO["lead-sources"].title,
       period: { from: range.from, to: range.to },
       summary: [
-        { label: "Leads", value: leads.length, kind: "number" },
+        { label: "Leads", value: total, kind: "number" },
         { label: "Won", value: won, kind: "number" },
-        { label: "Conversion", value: percent(won, leads.length), kind: "percent" },
+        { label: "Conversion", value: percent(won, total), kind: "percent" },
       ],
       columns: [
         { key: "source", label: "Source", kind: "text" },
@@ -306,7 +382,7 @@ export class ReportsService {
         { key: "lost", label: "Lost", kind: "number" },
         { key: "conversion", label: "Conversion", kind: "percent" },
       ],
-      rows,
+      ...whole(rows),
     };
   }
 
@@ -356,7 +432,7 @@ export class ReportsService {
         { key: "sales", label: "Sales value", kind: "money" },
         { key: "tasksDone", label: "Tasks done", kind: "number" },
       ],
-      rows,
+      ...whole(rows),
     };
   }
 
@@ -369,20 +445,18 @@ export class ReportsService {
     const ability = this.abilities.forUser(actor);
     if (!ability.can("read", "Lead")) throw AppError.forbidden();
 
-    const leads = await this.prisma.lead.findMany({
-      where: { AND: [accessibleBy(ability).Lead, { createdAt: { gte: range.gte, lte: range.lte } }] },
-      select: { stage: true },
-    });
+    const grouped = await this.prisma.lead.groupBy({ by: ["stage"], where: { AND: [accessibleBy(ability).Lead, { createdAt: { gte: range.gte, lte: range.lte } }] }, _count: true });
+    const countOf = (stage: LeadStage) => grouped.find((g) => g.stage === stage)?._count ?? 0;
 
     const order: LeadStage[] = ["NEW", "CONTACTED", "QUOTATION", "WAITING_PAYMENT", "WON"];
-    const total = leads.length;
+    const total = grouped.reduce((sum, g) => sum + g._count, 0);
     const rows = order.map((stage, i) => {
-      const reached = leads.filter((l) => l.stage !== "LOST" && order.indexOf(l.stage) >= i).length;
+      const reached = order.slice(i).reduce((sum, later) => sum + countOf(later), 0);
       return { stageKey: stage as string, stage: LEAD_STAGE_LABELS[stage], reached, percent: percent(reached, total) };
     });
-    const lost = leads.filter((l) => l.stage === "LOST").length;
+    const lost = countOf("LOST");
     rows.push({ stageKey: "LOST", stage: LEAD_STAGE_LABELS.LOST, reached: lost, percent: percent(lost, total) });
-    const won = rows[order.length - 1]!.reached;
+    const won = countOf("WON");
 
     return {
       name: "leads-funnel",
@@ -399,7 +473,7 @@ export class ReportsService {
         { key: "reached", label: "Reached", kind: "number" },
         { key: "percent", label: "% of leads", kind: "percent" },
       ],
-      rows,
+      ...whole(rows),
     };
   }
 
@@ -453,44 +527,41 @@ export class ReportsService {
         { key: "creditLimit", label: "Credit limit", kind: "money" },
         { key: "available", label: "Available", kind: "money" },
       ],
-      rows,
+      ...whole(rows),
     };
   }
 
   // ─── Upcoming travel ──────────────────────────────────────────────────────
 
-  /** Point in time, like "ageing" — always the next 30 days, whatever date range was asked for. */
-  private async upcomingTravel(actor: RequestUser): Promise<ReportResult> {
+  /** Point in time, like "ageing" — always today and the next 30 days (India dates), whatever date range was asked for. */
+  private async upcomingTravel(actor: RequestUser, page: Page): Promise<ReportResult> {
     const ability = this.abilities.forUser(actor);
     if (!ability.can("read", "Booking")) throw AppError.forbidden();
 
-    const from = new Date();
-    const to = new Date(from.getTime() + 30 * MS_DAY);
-    const bookings = await this.prisma.booking.findMany({
-      where: { AND: [accessibleBy(ability).Booking, { travelFrom: { gte: from, lte: to }, status: { in: ["PENDING_PAYMENT", "IN_PROGRESS", "CONFIRMED"] } }] },
-      include: { customer: { select: { fullName: true, phone: true } }, owner: { select: { name: true } }, payments: { where: { status: "VERIFIED" }, select: { amount: true, direction: true } } },
-      orderBy: { travelFrom: "asc" },
-      take: 5000,
-    });
-
-    const rows = bookings.map((b) => ({
-      travelFrom: toDateOnly(b.travelFrom),
-      refNo: b.refNo,
-      customer: b.customer.fullName,
-      phone: b.customer.phone,
-      destination: b.destination,
-      tripType: TRIP_TYPE_LABELS[b.tripType],
-      owner: b.owner?.name ?? "Unassigned",
-      due: Math.max(0, b.totalSell - netCollected(b.payments)),
-    }));
+    const from = today();
+    const to = addDaysYmd(from, 30);
+    const where = sqlAnd([
+      scopeSql(accessibleBy(ability).Booking, "b", BOOKING_SCOPE),
+      Prisma.sql`b."travelFrom" >= ${sqlDate(from)}`,
+      Prisma.sql`b."travelFrom" <= ${sqlDate(to)}`,
+      sqlStatusIn(["PENDING_PAYMENT", "IN_PROGRESS", "CONFIRMED"]),
+    ]);
+    // A month of departures is a small slice, so its sums are looked up booking by booking.
+    const leaving = Prisma.sql`FROM (${bookingMoneySql(where, { lookup: "each" })}) v`;
+    const [sums, found] = await this.snapshot(
+      this.prisma.$queryRaw<{ count: bigint; due: bigint | null }[]>(Prisma.sql`SELECT COUNT(*) AS count, SUM(GREATEST(0, v.sell - v.collected)) AS due ${leaving}`),
+      this.prisma.$queryRaw<BookingMoney[]>(Prisma.sql`SELECT v.* ${leaving} ORDER BY v."travelFrom" ASC, v."createdAt" ASC, v.id ${limit(page)}`),
+    );
+    const owners = await loadUserRefs(this.prisma, found.map((b) => b.ownerId));
+    const count = toNumber(sums[0]?.count);
 
     return {
       name: "upcoming-travel",
       title: REPORT_INFO["upcoming-travel"].title,
-      period: { from: toDateOnly(from)!, to: toDateOnly(to)! },
+      period: { from, to },
       summary: [
-        { label: "Departures", value: rows.length, kind: "number" },
-        { label: "Balance due", value: rows.reduce((sum, r) => sum + r.due, 0), kind: "money" },
+        { label: "Departures", value: count, kind: "number" },
+        { label: "Balance due", value: toNumber(sums[0]?.due), kind: "money" },
       ],
       columns: [
         { key: "travelFrom", label: "Departure", kind: "date" },
@@ -502,7 +573,17 @@ export class ReportsService {
         { key: "owner", label: "Owner", kind: "text" },
         { key: "due", label: "Balance due", kind: "money" },
       ],
-      rows,
+      rows: found.map((b) => ({
+        travelFrom: toDateOnly(b.travelFrom),
+        refNo: b.refNo,
+        customer: b.customer_name,
+        phone: b.customer_phone,
+        destination: b.destination,
+        tripType: TRIP_TYPE_LABELS[b.trip_type as TripType],
+        owner: (b.ownerId && owners.get(b.ownerId)?.name) || "Unassigned",
+        due: Math.max(0, b.sell - toNumber(b.collected)),
+      })),
+      meta: meta(page, count),
     };
   }
 }

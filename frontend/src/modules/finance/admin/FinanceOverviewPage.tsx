@@ -12,6 +12,8 @@ import { Card, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { CHART_COLORS, RankedBarList } from "@/modules/reports/charts";
 import { useFinanceOverview } from "../api";
+import { BooksCheckCard } from "./BooksCheckCard";
+import { BooksClosedCard } from "./BooksClosedCard";
 import { RecordEntryDialog, type EntryPreset } from "./EntryDialogs";
 import { defaultRange, RangeBar } from "./parts";
 
@@ -149,6 +151,10 @@ export function FinanceOverviewPage() {
               </Card>
             </div>
           </div>
+
+          <BooksClosedCard />
+
+          <BooksCheckCard />
 
           <div className="grid gap-4 lg:grid-cols-2">
             <Card className="p-5">

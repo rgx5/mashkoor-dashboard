@@ -13,11 +13,12 @@ export interface AuditEntry {
   after?: unknown;
 }
 
-const SENSITIVE_KEYS = new Set(["passwordHash", "tokenHash", "password"]);
+/** Passwords, hashes, secrets and encrypted values never belong in a log that people read. */
+const SENSITIVE_KEY = /(password|passwordHash|tokenHash|secret|Enc|RecoveryHashes)$/;
 
-const scrub = (value: unknown): Prisma.InputJsonValue | undefined => {
+export const scrub = (value: unknown): Prisma.InputJsonValue | undefined => {
   if (value === undefined || value === null) return undefined;
-  return JSON.parse(JSON.stringify(value, (key, v) => (SENSITIVE_KEYS.has(key) ? undefined : v)));
+  return JSON.parse(JSON.stringify(value, (key, v) => (SENSITIVE_KEY.test(key) ? undefined : v)));
 };
 
 @Injectable()

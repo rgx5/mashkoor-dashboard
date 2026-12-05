@@ -11,6 +11,7 @@ import { FeaturesController } from "./core/features/features.controller";
 import { HttpExceptionFilter } from "./core/http/http-exception.filter";
 import { HealthController } from "./modules/health/health.controller";
 import { AdministrationModule } from "./modules/administration/administration.module";
+import { AutomationsModule } from "./modules/automations/automations.module";
 import { ActivitiesModule } from "./modules/activities/activities.module";
 import { BookingsModule } from "./modules/bookings/bookings.module";
 import { CatalogModule } from "./modules/catalog/catalog.module";
@@ -32,7 +33,10 @@ import { ReportsModule } from "./modules/reports/reports.module";
 import { SearchModule } from "./modules/search/search.module";
 import { TasksModule } from "./modules/tasks/tasks.module";
 import { TripExperienceModule } from "./modules/trip-experience/trip-experience.module";
+import { SetupModule } from "./modules/setup/setup.module";
+import { SuppliersModule } from "./modules/suppliers/suppliers.module";
 import { UsersModule } from "./modules/users/users.module";
+import { VisasModule } from "./modules/visas/visas.module";
 import { WalletModule } from "./modules/wallet/wallet.module";
 
 const isProduction = process.env.NODE_ENV === "production";
@@ -76,6 +80,10 @@ const isProduction = process.env.NODE_ENV === "production";
     ForexModule,
     ContactsModule,
     TripExperienceModule,
+    VisasModule,
+    SuppliersModule,
+    AutomationsModule,
+    SetupModule,
   ],
   controllers: [HealthController, FeaturesController],
   providers: [

@@ -10,6 +10,7 @@ import type {
   TripReviewInput,
   TripTimeline,
   TripUpdateRow,
+  VisaCasePublic,
 } from "@mashkoor/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api/client";
@@ -24,9 +25,18 @@ export const useMyTripPayments = (id: string) => useQuery({ queryKey: ["b2c", "t
 export const usePayMyBalance = () => useMutation({ mutationFn: (bookingId: string) => b2c.post<PaymentLinkRow>(`/trips/${bookingId}/pay`) });
 export const useMyItineraries = () => useQuery({ queryKey: ["b2c", "itineraries"], queryFn: () => b2c.get<ItineraryRow[]>("/itineraries") });
 
+export function useRequestItineraryChanges() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, message }: { id: string; message: string }) => b2c.post<unknown>(`/itineraries/${id}/request-changes`, { message }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["b2c", "itineraries"] }),
+  });
+}
+
 export const useMyTripTimeline = (id: string) => useQuery({ queryKey: ["b2c", "trips", "timeline", id], queryFn: () => b2c.get<TripTimeline>(`/trips/${id}/timeline`), enabled: Boolean(id) });
 export const useMyTripDocuments = (id: string) => useQuery({ queryKey: ["b2c", "trips", "documents", id], queryFn: () => b2c.get<BookingDocumentRow[]>(`/trips/${id}/documents`), enabled: Boolean(id) });
 export const useMyTripUpdates = (id: string) => useQuery({ queryKey: ["b2c", "trips", "updates", id], queryFn: () => b2c.get<TripUpdateRow[]>(`/trips/${id}/updates`), enabled: Boolean(id) });
+export const useMyTripVisas = (id: string) => useQuery({ queryKey: ["b2c", "trips", "visas", id], queryFn: () => b2c.get<VisaCasePublic[]>(`/trips/${id}/visas`), enabled: Boolean(id) });
 export const useMyReview = (id: string) => useQuery({ queryKey: ["b2c", "trips", "review", id], queryFn: () => b2c.get<TripReview | null>(`/trips/${id}/review`), enabled: Boolean(id) });
 
 function useInvalidatingTrip() {

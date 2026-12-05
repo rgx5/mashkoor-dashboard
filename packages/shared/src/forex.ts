@@ -1,3 +1,4 @@
+import { istYmd } from "./invoice-reminders";
 import { z } from "zod";
 import { optionalText } from "./crm";
 import { MANUAL_PAYMENT_METHODS, type PaymentMethod } from "./payments";
@@ -5,7 +6,7 @@ import { MANUAL_PAYMENT_METHODS, type PaymentMethod } from "./payments";
 const uuid = z.uuid();
 
 /**
- * The forex desk: Mashkoor sells foreign currency to customers (and buys it back), at its own buy and sell rates, with the
+ * The forex desk: the company sells foreign currency to customers (and buys it back), at its own buy and sell rates, with the
  * identity details the law asks for. Stock comes from purchases made from dealers.
  */
 
@@ -29,7 +30,7 @@ const code = z
   .toUpperCase()
   .regex(/^[A-Z]{3}$/, "Choose a currency");
 const amount = z.coerce.number("Enter the amount").positive("Enter an amount greater than 0").max(10_000_000, "That amount is too large");
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => istYmd();
 
 export const forexTransactionInputSchema = z
   .object({

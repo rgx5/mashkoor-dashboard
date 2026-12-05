@@ -21,7 +21,7 @@ const toRow = (u: User): PartnerUserRow => ({
 });
 
 /**
- * Agency users. A partner's own Admin manages them from the B2B portal; Mashkoor staff can do the same for any agency
+ * Agency users. A partner's own Admin manages them from the B2B portal; the company staff can do the same for any agency
  * from the partner page. Both go through here so the rules — same partner only, never yourself, approved partners
  * only — are written once.
  */

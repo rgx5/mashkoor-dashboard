@@ -26,7 +26,13 @@ const envSchema = z.object({
   MSG91_EMAIL_TEMPLATE_ID: z.string().optional(),
   MSG91_EMAIL_API_URL: z.url().default("https://control.msg91.com/api/v5/email/send"),
   // Payments: only a mock gateway exists until one is chosen. Its webhook is signed with this secret.
-  PAYMENT_GATEWAY: z.enum(["mock"]).default("mock"),
+  PAYMENT_GATEWAY: z.enum(["mock", "razorpay"]).default("mock"),
+  RAZORPAY_KEY_ID: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  RAZORPAY_KEY_SECRET: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  RAZORPAY_WEBHOOK_SECRET: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  // First-run setup: the one-time code that lets whoever installs this server create the first Super Admin at /setup.
+  // On a production server with no value here, /setup is switched off.
+  SETUP_TOKEN: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(16, "SETUP_TOKEN must be at least 16 characters").optional()),
   MOCK_GATEWAY_SECRET: z.string().min(16).default("mock-gateway-secret-change-me"),
   // Public website: when set, catalog edits tell it to refresh its cached pages (POST {WEBSITE_URL}/api/revalidate).
   // A blank value in the .env file means "not set".

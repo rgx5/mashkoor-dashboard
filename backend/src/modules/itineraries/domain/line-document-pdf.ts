@@ -1,4 +1,4 @@
-import { lineTotal, type CompanyProfile, type FlightSegment, type HotelStay, type ItineraryDay, type ItineraryLine } from "@mashkoor/shared";
+import { lineTotal, type CompanyProfile, type GstSummary, type FlightSegment, type HotelStay, type ItineraryDay, type ItineraryLine } from "@mashkoor/shared";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import PDFDocument from "pdfkit";
@@ -20,7 +20,7 @@ export function findFonts() {
   return null;
 }
 
-/** The profile's uploaded logo wins; otherwise the Mashkoor logo bundled in assets/. */
+/** The profile's uploaded logo wins; otherwise the logo bundled in assets/. */
 export function findLogo(dataUrl: string | null): Buffer | null {
   if (dataUrl) return Buffer.from(dataUrl.split(",")[1] ?? "", "base64");
   for (const dir of [join(process.cwd(), "assets"), join(__dirname, "..", "..", "..", "..", "assets")]) {
@@ -36,12 +36,14 @@ export const formatPdfDate = (v: string | null | undefined) => (v ? dateOnly.for
 /** Everything a quotation or an invoice prints, in one shape, so both come out in the same layout. */
 export interface LineDocument {
   kind: "QUOTATION" | "INVOICE";
+  /** Printed in the corner instead of the kind, e.g. "TAX INVOICE". */
+  heading?: string;
   refNo: string;
   /** The line under the number: when it was made, and until when it is valid or due. */
   headerNote: string;
   /** "Prepared for" on a quotation, "Billed to" on an invoice. */
   customerLabel: string;
-  customer: { name: string; phone?: string | null; email?: string | null };
+  customer: { name: string; phone?: string | null; email?: string | null; /** Lines under the name, above the phone and email: GSTIN, billing address. */ details?: string[] };
   /** Label and value pairs shown three to a row under the parties (tour, dates, travellers, status…). */
   facts: [string, string][];
   subject?: string | null;
@@ -51,6 +53,12 @@ export interface LineDocument {
   total: number;
   /** Rows added under the total on an invoice: what is paid, what is left. */
   afterTotal?: { label: string; value: number; big?: boolean }[];
+  /** On a GST invoice: the tax rows (CGST and SGST, or IGST) that replace the single sub total, and the tax summary by rate. */
+  gst?: GstSummary;
+  /** Leave out the bank and UPI block: a credit note asks for no payment. */
+  hidePaymentDetails?: boolean;
+  /** The total in words, boxed under the totals. */
+  totalInWords?: string;
   /** Label of the single price when printed without a breakup. */
   packageLabel: string;
   schedule?: { label: string; date: string; amount: number }[];
@@ -183,6 +191,8 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   } else {
     write(profile.legalName ?? profile.name, M, 40, { w: W * 0.5, bold: true, size: BIG, oneLine: true });
   }
+  // Mashkoor’s own layout has no document-type label on quotations; a document that sets `heading` (TAX INVOICE, CREDIT NOTE) still gets one.
+  if (d.heading) write(d.heading, M + W * 0.5, 30, { w: W * 0.5, align: "right", color: GREY, spacing: 3, oneLine: true });
   write(d.refNo, M + W * 0.5, 46, { w: W * 0.5, align: "right", bold: true, size: BIG, oneLine: true });
   write(d.headerNote, M + W * 0.5, 68, { w: W * 0.5, align: "right", color: GREY, oneLine: true });
   doc.y = 110;
@@ -191,8 +201,8 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   const half = W / 2;
   const contact = [profile.phones.join("  ·  "), profile.email, profile.gstin && `GST ${profile.gstin}`, profile.pan && `PAN ${profile.pan}`].filter(Boolean) as string[];
   const fromText = [profile.address ?? "", ...contact].filter(Boolean).join("\n");
-  const customerContact = [d.customer.phone, d.customer.email].filter(Boolean).join("  ·  ");
-  const leftH = 18 + heightOf(d.customer.name, half - PAD * 2, true, BIG) + (customerContact ? 16 : 0);
+  const customerContact = [...(d.customer.details ?? []), [d.customer.phone, d.customer.email].filter(Boolean).join("  ·  ")].filter(Boolean).join("\n");
+  const leftH = 18 + heightOf(d.customer.name, half - PAD * 2, true, BIG) + (customerContact ? heightOf(customerContact, half - PAD * 2) + 2 : 0);
   const rightH = 18 + heightOf(profile.legalName ?? profile.name, half - PAD * 2, true) + heightOf(fromText, half - PAD * 2);
   const partiesH = Math.max(leftH, rightH) + PAD * 2;
   const py = doc.y;
@@ -272,7 +282,7 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   };
   pricingHead();
   d.lines.forEach((l, i) => {
-    const detail = l.detail ?? "";
+    const detail = [l.detail, l.sac ? `SAC ${l.sac}` : null].filter(Boolean).join("\n");
     // What the supplier actually billed, for a foreign-currency line — informational only; unitPrice (INR) is the figure everything uses.
     const fxNote = breakup && l.currency && l.currency !== "INR" && l.foreignAmount != null && l.fxRate ? `${l.currency} ${l.foreignAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ${moneyExact(l.fxRate)}/${l.currency}` : "";
     const inner = wName - PAD * 2;
@@ -319,8 +329,13 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   const tw = 270;
   const tx = M + W - tw;
   const labelW = 120;
+  /** Taxable value, then the tax the way the law wants it shown: CGST and SGST within a state, IGST between states, or one tax line for a seller with no GSTIN. */
+  const taxRows = (g: GstSummary) => [
+    { label: "Taxable value", value: money(g.taxable) },
+    ...(g.mode === "INTRA" ? [{ label: "CGST", value: money(g.cgst) }, { label: "SGST", value: money(g.sgst) }] : g.mode === "INTER" ? [{ label: "IGST", value: money(g.igst) }] : [{ label: "Tax", value: money(g.tax) }]),
+  ];
   const totalRows: { label: string; value: string; big?: boolean }[] = [
-    ...(breakup ? [{ label: "Sub total", value: money(subTotal) }, ...(d.adjustment ? [{ label: "Adjustment", value: money(d.adjustment) }] : []), { label: "Total", value: money(d.total), big: true }] : [{ label: d.packageLabel, value: money(d.total), big: true }]),
+    ...(breakup ? [...(d.gst ? taxRows(d.gst) : [{ label: "Sub total", value: money(subTotal) }]), ...(d.adjustment ? [{ label: "Adjustment", value: money(d.adjustment) }] : []), { label: "Total", value: money(d.total), big: true }] : [{ label: d.packageLabel, value: money(d.total), big: true }]),
     ...(d.afterTotal ?? []).map((r) => ({ label: r.label, value: money(r.value), big: r.big })),
   ];
   for (const r of totalRows) {
@@ -333,6 +348,27 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
     doc.y = y0 + h;
   }
   doc.y += 4;
+
+  if (d.totalInWords) {
+    const h = heightOf(d.totalInWords, W - PAD * 2, true) + PAD * 2;
+    ensure(h + 8);
+    doc.y += 6;
+    const y0 = doc.y;
+    rect(M, y0, W, h);
+    write(d.totalInWords, M + PAD, y0 + PAD, { w: W - PAD * 2, bold: true });
+    doc.y = y0 + h;
+  }
+  if (d.gst && breakup && d.gst.mode !== "NONE" && d.gst.tax > 0) {
+    const g = d.gst;
+    // Keep this small table on one page: start a new page rather than split it.
+    ensure(60 + (g.byRate.length + 2) * 26);
+    section("Tax summary");
+    const split = g.mode === "INTRA";
+    const cols = [{ label: "Rate", width: W * 0.12 }, { label: "Taxable value", width: W * 0.22, align: "right" as const }, ...(split ? [{ label: "CGST", width: W * 0.22, align: "right" as const }, { label: "SGST", width: W * 0.22, align: "right" as const }] : [{ label: "IGST", width: W * 0.44, align: "right" as const }]), { label: "Total tax", width: W * 0.22, align: "right" as const }];
+    const body = g.byRate.map((r) => [`${r.rate}%`, money(r.taxable), ...(split ? [money(r.cgst), money(r.sgst)] : [money(r.igst)]), money(r.tax)]);
+    body.push(["Total", money(g.taxable), ...(split ? [money(g.cgst), money(g.sgst)] : [money(g.igst)]), money(g.tax)]);
+    table(cols, body);
+  }
 
   // ── Payments received (invoice) and the payment schedule ──────────────
   if (d.payments?.length) {
@@ -390,7 +426,7 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   // ── How to pay, and what we need ──────────────────────────────────────
   const bank: [string, string | null][] = [["Beneficiary", profile.bank.beneficiary], ["Bank", profile.bank.bankName], ["Account no.", profile.bank.accountNo], ["IFSC", profile.bank.ifsc], ["Branch", profile.bank.branch]];
   const bankRows = bank.filter(([, v]) => v) as [string, string][];
-  if (bankRows.length || profile.upiId || (d.kind === "QUOTATION" && profile.documentsRequired.length)) {
+  if (!d.hidePaymentDetails && (bankRows.length || profile.upiId || (d.kind === "QUOTATION" && profile.documentsRequired.length))) {
     section("Payment details");
     ensure(130);
     const y0 = doc.y;

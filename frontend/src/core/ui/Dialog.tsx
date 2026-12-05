@@ -8,7 +8,11 @@ export function Dialog({ open, onClose, title, description, children, size = "md
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      // React's `autoFocus` runs before the dialog is open, so a field that should take focus is marked instead.
+      dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    }
     if (!open && dialog.open) dialog.close();
   }, [open]);
 

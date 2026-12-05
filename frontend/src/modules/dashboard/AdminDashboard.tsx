@@ -53,6 +53,7 @@ const REPORT_ICONS: Record<ReportName, LucideIcon> = {
   "staff-performance": Trophy,
   "partner-activity": Building,
   "upcoming-travel": CalendarRange,
+  "overdue-invoices": Clock,
 };
 const REPORT_ORDER: ReportName[] = ["sales", "ageing", "daybook", "lead-sources", "leads-funnel", "staff-performance", "partner-activity", "upcoming-travel"];
 

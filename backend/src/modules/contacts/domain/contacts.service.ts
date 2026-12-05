@@ -84,6 +84,15 @@ export class ContactsService {
     return toRow(after);
   }
 
+  /** An existing contact with the same phone or email, if any. Used by the importer to skip people already in the rolodex. */
+  async findDuplicate(phone: string | null | undefined, email: string | null | undefined): Promise<{ id: string; name: string } | null> {
+    const or: Prisma.ContactWhereInput[] = [];
+    if (phone) or.push({ phone });
+    if (email) or.push({ email: { equals: email, mode: "insensitive" } });
+    if (!or.length) return null;
+    return this.prisma.contact.findFirst({ where: { OR: or }, select: { id: true, name: true } });
+  }
+
   /** One-click log that someone reached out, without writing a full note. */
   async markContacted(actor: RequestUser, id: string): Promise<ContactRow> {
     if (!this.abilities.forUser(actor).can("update", "Contact")) throw AppError.forbidden();

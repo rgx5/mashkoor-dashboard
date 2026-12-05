@@ -13,6 +13,7 @@ import { SharedItineraryPage } from "@/portals/public/SharedItineraryPage";
 import { NotFoundPage } from "@/portals/public/TokenPages";
 import { ForgotPasswordPage, SetPasswordPage } from "@/portals/shared/PasswordFlows";
 import { PasswordLoginPage } from "@/portals/shared/PasswordLoginPage";
+import { SetupPage } from "@/portals/setup/SetupPage";
 
 const passwordAuthRoutes = (portal: "admin" | "b2b"): RouteObject[] => [
   { path: `/${portal}/login`, element: <PasswordLoginPage portal={portal} /> },
@@ -24,6 +25,9 @@ const passwordAuthRoutes = (portal: "admin" | "b2b"): RouteObject[] => [
 /** Three portals at the root (IMPLEMENTATION_ROADMAP §2.2). Each portal's screens come from its module registry. */
 export const router = createBrowserRouter([
   { path: "/", element: <Navigate to="/admin" replace /> },
+
+  // ─── First-run setup (only does anything on a brand-new install) ───
+  { path: "/setup", element: <SetupPage /> },
 
   // ─── Admin ───
   ...passwordAuthRoutes("admin"),

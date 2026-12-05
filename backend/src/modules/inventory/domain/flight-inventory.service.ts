@@ -29,7 +29,7 @@ export const toFlightSeatBlockRow = (f: FlightSeatBlock): FlightSeatBlockRow => 
 /** Supplier cost is for managers only; everyone else gets `null` so it can't leak through this API. */
 export const redactFlightCost = (row: FlightSeatBlockRow, canSeeCost: boolean): FlightSeatBlockRow => (canSeeCost ? row : { ...row, costPrice: null });
 
-/** M05 · Inventory — flight seat blocks (seats Mashkoor bought in bulk and resells). */
+/** M05 · Inventory — flight seat blocks (seats the company bought in bulk and resells). */
 @Injectable()
 export class FlightInventoryService {
   constructor(

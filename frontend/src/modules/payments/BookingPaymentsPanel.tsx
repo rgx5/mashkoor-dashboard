@@ -1,5 +1,5 @@
-import { MANUAL_PAYMENT_METHODS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, type PaymentLinkRow, type PaymentRow } from "@mashkoor/shared";
-import { Check, Copy, Link2, Mail, Plus, X } from "lucide-react";
+import { MANUAL_PAYMENT_METHODS, PAYMENT_METHOD_LABELS, type PaymentLinkRow, type PaymentRow } from "@mashkoor/shared";
+import { Check, Copy, Link2, Mail, Plus, Undo2, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { errorMessage, withToast } from "@/core/api/errors";
@@ -10,9 +10,10 @@ import { cn } from "@/core/ui/cn";
 import { Dialog } from "@/core/ui/Dialog";
 import { FormError, inputClass, SelectField, TextareaField, TextField } from "@/core/ui/form";
 import { Badge, Card } from "@/core/ui/layout";
+import { isGatewayManaged, paymentStatusLabel, paymentStatusTone, paymentTitle } from "./payment-status";
+import { RefundDialog } from "./RefundDialog";
 import { useBookingLinks, useBookingPayments, useCancelPaymentLink, useCreatePaymentLink, useRecordPayment, useRejectPayment, useSendPaymentLink, useVerifyPayment } from "./api";
 
-const statusTone = (s: PaymentRow["status"]) => (s === "VERIFIED" ? "green" : s === "REJECTED" ? "red" : "amber");
 
 /** Money received against one booking: balance due, payment history, and a form to record a new receipt. */
 export function BookingPaymentsPanel({ bookingId }: { bookingId: string }) {
@@ -20,9 +21,11 @@ export function BookingPaymentsPanel({ bookingId }: { bookingId: string }) {
   const ability = useAbility("admin");
   const [recording, setRecording] = useState(false);
   const [linking, setLinking] = useState(false);
+  const [refunding, setRefunding] = useState<PaymentRow | null>(null);
   const verify = useVerifyPayment();
   const reject = useRejectPayment();
   const canVerify = ability.can("collect", "Booking");
+  const canRefund = ability.can("refund", "Booking");
 
   return (
     <Card className="p-5">
@@ -62,19 +65,24 @@ export function BookingPaymentsPanel({ bookingId }: { bookingId: string }) {
         {data?.payments.map((p) => (
           <li key={p.id} className="flex items-center justify-between gap-3 py-3 text-sm">
             <span>
-              <span className="font-semibold">{p.direction === "REFUND" ? "Refund" : PAYMENT_METHOD_LABELS[p.method]}</span>{" "}
-              <Badge tone={statusTone(p.status)}>{PAYMENT_STATUS_LABELS[p.status]}</Badge>
+              <span className="font-semibold">{paymentTitle(p, PAYMENT_METHOD_LABELS[p.method])}</span> <Badge tone={paymentStatusTone(p)}>{paymentStatusLabel(p)}</Badge>
               <span className="block text-xs text-ink-500">
                 {p.receiptNo} · {formatDateTime(p.createdAt)}
                 {p.reference && ` · ${p.reference}`}
               </span>
+              {p.direction === "REFUND" && p.notes && <span className="block text-xs text-ink-500">{p.notes}</span>}
             </span>
             <span className="flex items-center gap-2">
-              <span className={cn("font-semibold", p.direction === "REFUND" && "text-red-600")}>
+              <span className={cn("font-semibold whitespace-nowrap", p.direction === "REFUND" && "text-red-600")}>
                 {p.direction === "REFUND" ? "−" : ""}
                 {formatINR(p.amount)}
               </span>
-              {canVerify && p.status === "PENDING" && (
+              {canRefund && (p.refundableAmount ?? 0) > 0 && (
+                <Button variant="ghost" size="sm" aria-label={`Refund ${p.receiptNo}`} title={`${formatINR(p.refundableAmount ?? 0)} can still be refunded`} onClick={() => setRefunding(p)}>
+                  <Undo2 className="h-4 w-4" aria-hidden /> Refund
+                </Button>
+              )}
+              {canVerify && p.status === "PENDING" && !isGatewayManaged(p) && (
                 <>
                   <Button variant="ghost" size="sm" aria-label="Verify payment" onClick={() => withToast(verify.mutateAsync(p.id), "Payment verified")}>
                     <Check className="h-4 w-4 text-emerald-600" aria-hidden />
@@ -98,6 +106,7 @@ export function BookingPaymentsPanel({ bookingId }: { bookingId: string }) {
       </ul>
 
       <PaymentLinks bookingId={bookingId} />
+      {refunding && <RefundDialog payment={refunding} onClose={() => setRefunding(null)} />}
       <RecordPaymentDialog bookingId={bookingId} open={recording} onClose={() => setRecording(false)} />
       <PaymentLinkDialog bookingId={bookingId} balanceDue={data?.balanceDue ?? 0} open={linking} onClose={() => setLinking(false)} />
     </Card>

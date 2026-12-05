@@ -17,7 +17,7 @@ const b2bSearchQuery = z.object({
   to: z.iso.date().optional(),
 });
 
-/** `/api/v1/b2b/inventory/search` — availability with the agency's price, never Mashkoor's cost. */
+/** `/api/v1/b2b/inventory/search` — availability with the agency's price, never the company's cost. */
 @PortalController("b2b", "inventory")
 @RequireFeatures("bookings")
 export class B2BInventoryController {

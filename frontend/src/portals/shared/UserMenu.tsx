@@ -1,6 +1,6 @@
 import { ROLE_LABELS, type Portal } from "@mashkoor/shared";
-import { LogOut } from "lucide-react";
-import { useNavigate } from "react-router";
+import { KeyRound, LogOut } from "lucide-react";
+import { Link, useNavigate } from "react-router";
 import { signOut } from "@/core/auth/actions";
 import { useSession } from "@/core/auth/session-store";
 import { cn } from "@/core/ui/cn";
@@ -27,6 +27,11 @@ export function UserMenu({ portal, invert }: { portal: Portal; invert?: boolean 
       </summary>
       <div className="absolute right-0 z-50 mt-2 w-56 rounded-xl border border-line bg-white p-1.5 shadow-xl">
         <p className="truncate px-3 py-2 text-xs text-ink-500">{user.email}</p>
+        {portal === "admin" && (
+          <Link to="/admin/security" onClick={(e) => e.currentTarget.closest("details")?.removeAttribute("open")} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-ink-700 hover:bg-plum-50">
+            <KeyRound className="h-4 w-4" aria-hidden /> Sign-in and security
+          </Link>
+        )}
         <button
           type="button"
           onClick={async () => {

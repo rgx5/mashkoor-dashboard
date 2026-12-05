@@ -1,4 +1,4 @@
-import type { InvoiceDetail, InvoiceInput, InvoiceListQuery, InvoicePrefill, InvoiceRow, InvoiceUpdateInput, Paginated } from "@mashkoor/shared";
+import type { InvoiceDetail, InvoiceGstContext, InvoiceInput, InvoiceReminderInfo, InvoiceListQuery, InvoicePrefill, InvoiceRow, InvoiceUpdateInput, Paginated } from "@mashkoor/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, download, saveFile } from "@/core/api/client";
 
@@ -18,9 +18,15 @@ export type PrefillSource = { bookingId?: string; quotationId?: string };
 /** What the invoice editor starts from for a booking or a quotation. */
 export const fetchInvoicePrefill = (source: PrefillSource) => admin.get<InvoicePrefill>("/invoices/prefill", { ...source });
 export const useInvoicePrefill = (source: PrefillSource) => useQuery({ queryKey: [...key, "prefill", source], queryFn: () => fetchInvoicePrefill(source), enabled: Boolean(source.bookingId || source.quotationId), staleTime: 0, gcTime: 0 });
+/** The seller, and what is held on a customer, for the editor's GST section. */
+export const useInvoiceGstContext = (customerId: string) => useQuery({ queryKey: [...key, "gst-context", customerId], queryFn: () => admin.get<InvoiceGstContext>("/invoices/gst-context", { customerId }), enabled: Boolean(customerId) });
 export const useUpdateInvoice = () => useInvalidating(({ id, input }: { id: string; input: InvoiceUpdateInput }) => admin.patch<InvoiceDetail>(`/invoices/${id}`, input));
 export const useCreateInvoice = () => useInvalidating((input: InvoiceInput) => admin.post<InvoiceDetail>("/invoices", input));
-export const useSendInvoice = () => useInvalidating((id: string) => admin.post<{ sent: boolean; reason?: string }>(`/invoices/${id}/send`));
+export const useSendInvoice = () => useInvalidating((id: string) => admin.post<{ sent: boolean; reason?: string; payLink?: boolean }>(`/invoices/${id}/send`));
+export const useInvoiceReminders = (id: string) => useQuery({ queryKey: [...key, "reminders", id], queryFn: () => admin.get<InvoiceReminderInfo>(`/invoices/${id}/reminders`), enabled: Boolean(id) });
+export const useRemindInvoice = () => useInvalidating((id: string) => admin.post<{ sent: boolean; payLink: boolean }>(`/invoices/${id}/remind`));
+export const usePauseReminders = () => useInvalidating((id: string) => admin.post<InvoiceReminderInfo>(`/invoices/${id}/reminders/pause`));
+export const useResumeReminders = () => useInvalidating((id: string) => admin.post<InvoiceReminderInfo>(`/invoices/${id}/reminders/resume`));
 export const useCancelInvoice = () => useInvalidating((id: string) => admin.post<InvoiceDetail>(`/invoices/${id}/cancel`));
 
 /** Downloads the invoice PDF. */

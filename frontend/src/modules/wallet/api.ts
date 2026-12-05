@@ -1,4 +1,4 @@
-import { WALLET_CREDIT_TYPES, WALLET_ENTRY_TYPE_LABELS, type Paginated, type WalletAdjustInput, type WalletLedgerRow, type WalletSummary, type WalletTopUpInput } from "@mashkoor/shared";
+import { WALLET_CREDIT_TYPES, WALLET_ENTRY_TYPE_LABELS, type Paginated, type WalletAdjustInput, type WalletLedgerRow, type WalletSummary, type WalletTopUpInput, istYmd } from "@mashkoor/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api/client";
 import { downloadCsv } from "@/modules/administration/csv";
@@ -21,15 +21,15 @@ export const useWalletLedger = (portal: "admin" | "b2b", page: number, partnerId
 /** Downloads the whole statement (every page) as a CSV that opens cleanly in Excel. */
 export async function exportWalletStatement(portal: "admin" | "b2b", partnerId?: string) {
   const { ledger } = walletApi(portal, partnerId);
-  const rows: string[][] = [["Date", "Type", "Direction", "Amount (INR)", "Balance after (INR)", "Note", "Reference"]];
+  const rows: (string | number)[][] = [["Date", "Type", "Direction", "Amount (INR)", "Balance after (INR)", "Note", "Reference"]];
   for (let page = 1; page <= 100; page++) {
     const chunk = await ledger(page, 100);
     for (const e of chunk.data) {
-      rows.push([e.createdAt.slice(0, 10), WALLET_ENTRY_TYPE_LABELS[e.type], WALLET_CREDIT_TYPES.has(e.type) ? "Credit" : "Debit", String(e.amount), String(e.balanceAfter), e.note ?? "", e.referenceId ?? ""]);
+      rows.push([e.createdAt.slice(0, 10), WALLET_ENTRY_TYPE_LABELS[e.type], WALLET_CREDIT_TYPES.has(e.type) ? "Credit" : "Debit", e.amount, e.balanceAfter, e.note ?? "", e.referenceId ?? ""]);
     }
     if (page * chunk.meta.pageSize >= chunk.meta.total) break;
   }
-  downloadCsv(`wallet-statement-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+  downloadCsv(`wallet-statement-${istYmd()}.csv`, rows);
   return rows.length - 1;
 }
 

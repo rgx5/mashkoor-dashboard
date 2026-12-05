@@ -1,4 +1,4 @@
-import { BASE_CURRENCY, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, itineraryTotal, type CurrencyRow, type ItineraryLine, type ItineraryLineKind, type ProductType } from "@mashkoor/shared";
+import { BASE_CURRENCY, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, itineraryTotal, quoteCost, type CurrencyRow, type ItineraryLineKind, type ProductType, type QuoteLine } from "@mashkoor/shared";
 import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatINR } from "@/core/format";
@@ -21,31 +21,35 @@ export function PricingCard({
   onClearBad,
   onChange,
   emptyHint = "Each line becomes a booking item if the customer accepts.",
+  showCost = false,
 }: {
-  lines: ItineraryLine[];
+  /** Show and edit what each line costs us. Quotations only, and only for people who may see cost. */
+  showCost?: boolean;
+  lines: QuoteLine[];
   adjustment: number;
   canEdit: boolean;
   productType: ProductType;
   currencies: CurrencyRow[];
   badLines: Set<number>;
   onClearBad: () => void;
-  onChange: (changes: { lines?: ItineraryLine[]; adjustment?: number }) => void;
+  onChange: (changes: { lines?: QuoteLine[]; adjustment?: number }) => void;
   emptyHint?: string;
 }) {
   /** Which lines are open for editing, by position. Saved documents start with every line collapsed. */
   const [openLines, setOpenLines] = useState<Set<number>>(new Set());
   const subtotal = itineraryTotal(lines, 0);
   const total = itineraryTotal(lines, adjustment);
+  const { cost, missing } = quoteCost(lines);
 
   // A save that failed on certain lines opens them, so the problem is in front of you.
   useEffect(() => {
     if (badLines.size > 0) setOpenLines((prev) => new Set([...prev, ...badLines]));
   }, [badLines]);
 
-  const setLine = (i: number, changes: Partial<ItineraryLine>) => onChange({ lines: lines.map((l, n) => (n === i ? { ...l, ...changes } : l)) });
+  const setLine = (i: number, changes: Partial<QuoteLine>) => onChange({ lines: lines.map((l, n) => (n === i ? { ...l, ...changes } : l)) });
 
   /** Rebuilds the line list from old positions, keeping each line's open state with it; `extra` lines are appended. */
-  const reorderLines = (order: number[], extra: ItineraryLine[] = [], openNew = false) => {
+  const reorderLines = (order: number[], extra: QuoteLine[] = [], openNew = false) => {
     const next = [...order.map((o) => lines[o]!), ...extra];
     const open = new Set<number>(order.flatMap((o, n) => (openLines.has(o) ? [n] : [])));
     if (openNew) extra.forEach((_, k) => open.add(order.length + k));
@@ -104,6 +108,7 @@ export function PricingCard({
           open={openLines.has(i)}
           bad={badLines.has(i)}
           canEdit={canEdit}
+          showCost={showCost}
           productType={productType}
           currencies={currencies}
           onToggle={() => setOpenLines((prev) => { const next = new Set(prev); if (next.has(i)) next.delete(i); else next.add(i); return next; })}
@@ -143,6 +148,22 @@ export function PricingCard({
         <span>Grand total</span>
         <span>{formatINR(total)}</span>
       </p>
+      {showCost && lines.length > 0 && (
+        <div className="space-y-1 border-t border-dashed border-line pt-2 text-ink-700">
+          <p className="flex justify-between">
+            <span>Supplier cost</span>
+            <span className="font-semibold">{formatINR(cost)}</span>
+          </p>
+          <p className="flex justify-between">
+            <span>
+              Total less cost
+              <span className="block text-xs text-ink-500">Includes any tax. Not shown to the customer.</span>
+            </span>
+            <span className="font-semibold">{missing > 0 ? "—" : formatINR(total - cost)}</span>
+          </p>
+          {missing > 0 && <p className="text-xs font-semibold text-amber-700">{missing === 1 ? "1 line has" : `${missing} lines have`} no cost yet</p>}
+        </div>
+      )}
     </div>
   </Card>
   );

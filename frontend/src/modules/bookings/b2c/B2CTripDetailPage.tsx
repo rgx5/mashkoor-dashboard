@@ -12,6 +12,7 @@ import { TextareaField } from "@/core/ui/form";
 import { Badge, Card, EmptyState } from "@/core/ui/layout";
 import { BackLink, DetailList } from "@/core/ui/misc";
 import { FullPageSpinner } from "@/core/ui/Spinner";
+import { VisaStatusCard } from "@/modules/visas/VisaStatusCard";
 import {
   downloadMyDocument,
   useMyReview,
@@ -19,6 +20,7 @@ import {
   useMyTripDocuments,
   useMyTripPayments,
   useMyTripTimeline,
+  useMyTripVisas,
   usePayMyBalance,
   useRequestCancellation,
   useSubmitReview,
@@ -30,6 +32,7 @@ export function B2CTripDetailPage() {
   const { data: payments } = useMyTripPayments(id);
   const { data: timeline } = useMyTripTimeline(id);
   const { data: documents } = useMyTripDocuments(id);
+  const { data: visas } = useMyTripVisas(id);
   const pay = usePayMyBalance();
   const [cancelling, setCancelling] = useState(false);
   const payNow = async () => {
@@ -136,6 +139,8 @@ export function B2CTripDetailPage() {
         {trip.discount > 0 && <p className="mt-2 text-right text-sm text-emerald-700">Discount −{formatINR(trip.discount)}</p>}
         <p className="mt-2 text-right text-base font-semibold">Total {formatINR(trip.totalSell)}</p>
       </Card>
+
+      {visas && <VisaStatusCard cases={visas} />}
 
       {documents && documents.length > 0 && (
         <Card className="mb-4 p-5">

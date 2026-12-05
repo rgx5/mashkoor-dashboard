@@ -50,6 +50,10 @@ export const bookingItemUpdateSchema = patchOf(
     sellPrice: money,
     /** Manager only, and ignored for rooms/seats whose cost comes from the inventory record. */
     costPrice: money,
+    /** Manager only: who the item was bought from. Null removes it. */
+    supplierId: uuid.nullable(),
+    /** Manager only: the supplier's confirmation or ticket number. Empty removes it. */
+    confirmationNo: optionalText(80),
   }),
 );
 export type BookingItemUpdateData = z.output<typeof bookingItemUpdateSchema>;
@@ -61,12 +65,17 @@ export interface BookingItemRow {
   quantity: number;
   /** Cost price and margin are hidden from staff without the "manage" permission on bookings. */
   costPrice: number | null;
+  /** Staff recorded that nothing is owed to a supplier for this item, so a zero cost is complete. */
+  noSupplierCost: boolean;
   sellPrice: number;
   package: { id: string; refCode: string; title: string } | null;
   flightSeatBlock: { id: string; airline: string; flightNumber: string; origin: string; destination: string; departureAt: string } | null;
   ratePeriod: { id: string; startDate: string; endDate: string; roomType: { id: string; name: string; hotel: { id: string; name: string; city: string } } } | null;
   /** A partner typed this price for a line with no inventory behind it — staff should check it before approving. */
   partnerQuoted: boolean;
+  /** Who it was bought from and their confirmation number. Null for anyone who can't see suppliers. */
+  supplier: { id: string; name: string } | null;
+  confirmationNo: string | null;
 }
 
 // ─── Bookings ───────────────────────────────────────────────────────────────
@@ -147,7 +156,7 @@ export interface BookingRow {
   currency: string;
   source: LeadSource;
   owner: UserRefLite | null;
-  /** Set when a partner has asked to cancel a booking Mashkoor has already started on. */
+  /** Set when a partner has asked to cancel a booking the company has already started on. */
   cancelRequestedAt: string | null;
   createdAt: string;
 }

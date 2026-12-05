@@ -5,18 +5,17 @@ import { formatDate, formatINR } from "@/core/format";
 import { Card } from "@/core/ui/layout";
 import { useReport } from "./api";
 import { AgeingBuckets } from "./charts";
-import { ReportShell, rangeFromParams } from "./shared";
+import { rangeFromParams, ReportPager, ReportShell, useReportPageNumber } from "./shared";
 
 const BUCKET_ORDER = ["0–30 days", "31–60 days", "61–90 days", "90+ days"];
 
 export function AgeingPage() {
   const [params] = useSearchParams();
   const { from, to } = rangeFromParams(params);
-  const { data, isLoading, error } = useReport("ageing", from, to);
+  const { data, isLoading, error } = useReport("ageing", from, to, useReportPageNumber());
   const info = REPORT_INFO.ageing;
 
-  const totals = new Map(BUCKET_ORDER.map((b) => [b, 0]));
-  for (const r of data?.rows ?? []) totals.set(String(r.bucket), (totals.get(String(r.bucket)) ?? 0) + Number(r.due));
+  const totals = new Map((data?.chart ?? []).map((b) => [b.key, b.value]));
 
   return (
     <ReportShell title={info.title} description={info.description} pointInTime data={data} isLoading={isLoading} error={error ? errorMessage(error) : null} onRangeChange={() => {}} from={from} to={to}>
@@ -60,7 +59,7 @@ export function AgeingPage() {
             </table>
           </div>
           {data.rows.length === 0 && <p className="px-4 py-10 text-center text-sm text-ink-500">Nothing outstanding right now.</p>}
-          {data.rows.length > 0 && <p className="border-t border-line px-4 py-2.5 text-xs text-ink-500">{data.rows.length} booking(s)</p>}
+          <ReportPager data={data} noun="booking" />
         </Card>
       )}
     </ReportShell>

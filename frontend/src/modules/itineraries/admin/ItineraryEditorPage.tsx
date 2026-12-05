@@ -7,7 +7,7 @@ import {
   TRIP_TYPES,
   type ItineraryDay,
   type ItineraryDetail,
-  type ItineraryLine,
+  type QuoteLine,
   type ProductType,
   type TripType,
   QUOTE_VALIDITY_DAYS,
@@ -16,7 +16,7 @@ import {
   type HotelStay,
   type PaymentScheduleItem,
 } from "@mashkoor/shared";
-import { ChevronDown, Copy, ReceiptText, Download, ExternalLink, Eye, FileCheck2, Link2, Mail, Plus, Save, Send, Trash2, Undo2 } from "lucide-react";
+import { ChevronDown, Copy, ReceiptText, Download, ExternalLink, Eye, FileCheck2, Link2, Mail, MessageCircle, Plus, Save, Send, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -41,6 +41,8 @@ import {
   useDuplicateItinerary,
   useItinerary,
   useSendItinerary,
+  useCollectDeposit,
+  useExtendItinerary,
   useShareItinerary,
   useUnshareItinerary,
   useUpdateItinerary,
@@ -64,7 +66,7 @@ interface FormState {
   adults: number;
   children: number;
   days: ItineraryDay[];
-  lines: ItineraryLine[];
+  lines: QuoteLine[];
   inclusions: string;
   exclusions: string;
   terms: string;
@@ -191,7 +193,8 @@ export function ItineraryEditorPage() {
     setBadLines(new Set());
     try {
       if (id) {
-        await update.mutateAsync({ id, input: toPayload(form) });
+        const saved = await update.mutateAsync({ id, input: toPayload(form) });
+        setForm((f) => ({ ...f, lines: f.lines.map((l, i) => ({ ...l, id: saved.lines[i]?.id ?? l.id, unitCost: saved.lines[i]?.unitCost })) }));
         toast.success("Quotation saved");
       } else {
         const created = await create.mutateAsync(toPayload(form));
@@ -337,6 +340,7 @@ export function ItineraryEditorPage() {
             lines={form.lines}
             adjustment={form.adjustment}
             canEdit={canEdit}
+            showCost={ability.can("manage", "Booking")}
             productType={form.productType}
             currencies={currencies ?? []}
             badLines={badLines}
@@ -502,9 +506,35 @@ function Insights({ itinerary }: { itinerary: ItineraryDetail }) {
           </p>
           {itinerary.lastViewedAt && <p className="text-xs text-ink-500">Last opened {formatDateTime(itinerary.lastViewedAt)}</p>}
           {itinerary.validUntil && <p className="text-xs text-ink-500">Valid until {formatDate(itinerary.validUntil)}</p>}
+          {itinerary.views.length > 0 && (
+            <details className="text-xs text-ink-500">
+              <summary className="cursor-pointer font-medium text-ink-700">Visits</summary>
+              <ul className="mt-1 space-y-0.5">
+                {itinerary.views.map((v, i) => (
+                  <li key={i}>
+                    {formatDateTime(v.at)}
+                    {v.device ? ` · ${v.device}` : ""}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {itinerary.changesRequestedAt && !itinerary.acceptedAt && (
+            <p className="rounded-lg bg-sky-50 px-3 py-2 text-sky-800">
+              Asked for changes {formatDateTime(itinerary.changesRequestedAt)}
+              {itinerary.changesRequestNote ? `: "${itinerary.changesRequestNote}"` : ""}
+            </p>
+          )}
+          {itinerary.declinedAt && (
+            <p className="rounded-lg bg-red-50 px-3 py-2 text-red-800">
+              Declined {formatDateTime(itinerary.declinedAt)}
+              {itinerary.declineReason ? `: "${itinerary.declineReason}"` : ""}. The lead is still open: a call may turn it around.
+            </p>
+          )}
           {itinerary.acceptedAt && (
             <p className="rounded-lg bg-emerald-50 px-3 py-2 text-emerald-800">
               Accepted by <strong>{itinerary.acceptedBy}</strong> on {formatDateTime(itinerary.acceptedAt)}
+              {(itinerary.acceptedDevice || itinerary.acceptedIp) && <span className="block text-xs text-emerald-700">{[itinerary.acceptedDevice, itinerary.acceptedIp && `IP ${itinerary.acceptedIp}`].filter(Boolean).join(" · ")}</span>}
             </p>
           )}
         </>
@@ -549,12 +579,97 @@ function UseTemplate({ id }: { id: string }) {
   );
 }
 
+/** After the customer accepts: one action that makes the booking, creates the deposit payment link and emails it. */
+function DepositPanel({ itinerary, deposit }: { itinerary: ItineraryDetail; deposit: NonNullable<ItineraryDetail["deposit"]> }) {
+  const collect = useCollectDeposit();
+  const [open, setOpen] = useState(false);
+  const [amount, setAmount] = useState(String(deposit.suggested.amount));
+  const [send, setSend] = useState(true);
+  const link = deposit.link;
+  const paid = link?.status === "PAID";
+  const value = Math.round(Number(amount));
+  const valid = Number.isFinite(value) && value >= 1 && value <= itinerary.totalPrice;
+
+  const submit = async () => {
+    try {
+      const result = await collect.mutateAsync({ id: itinerary.id, amount: value, send });
+      setOpen(false);
+      toast.success(result.emailed ? "Booking created and the deposit link emailed" : "Deposit link ready");
+      if (send && !result.emailed && result.reason) toast.error(`${result.reason}. Copy the link and send it yourself.`);
+    } catch (e) {
+      toast.error(errorMessage(e));
+    }
+  };
+  const copy = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link.url);
+      toast.success("Link copied");
+    } catch {
+      window.prompt("Copy this link", link.url);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-line p-3">
+      <p className="text-sm font-semibold text-ink-900">Deposit</p>
+      {link ? (
+        <>
+          <p className="text-sm">
+            {formatINR(link.amount)} · {paid ? <span className="font-semibold text-emerald-700">Paid {link.paidAt ? formatDateTime(link.paidAt) : ""}</span> : <span className="text-amber-700">Waiting for payment, link valid until {formatDate(link.expiresAt)}</span>}
+          </p>
+          {!paid && (
+            <div className="grid grid-cols-3 gap-2">
+              <Button variant="secondary" size="sm" onClick={() => void copy()}>
+                <Copy className="h-4 w-4" aria-hidden /> Copy
+              </Button>
+              <a href={`https://wa.me/?text=${encodeURIComponent(`Hi ${itinerary.customer?.fullName ?? ""}, thank you for accepting. Please pay the deposit of ${formatINR(link.amount)} here: ${link.url}`)}`} target="_blank" rel="noreferrer" className={buttonClass("secondary", "sm")}>
+                <MessageCircle className="h-4 w-4" aria-hidden /> WhatsApp
+              </a>
+              <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
+                <Mail className="h-4 w-4" aria-hidden /> Send again
+              </Button>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <p className="text-xs text-ink-500">The customer has accepted. Suggested deposit {formatINR(deposit.suggested.amount)} ({deposit.suggested.source === "schedule" ? "the first instalment on the quotation" : "the default percentage of the total"}).</p>
+          <Button className="w-full" onClick={() => setOpen(true)}>
+            <FileCheck2 className="h-4 w-4" aria-hidden /> {itinerary.status === "ACCEPTED" ? "Create booking and send deposit link" : "Create deposit link"}
+          </Button>
+        </>
+      )}
+      <Dialog open={open} onClose={() => setOpen(false)} title="Deposit link" description={itinerary.status === "ACCEPTED" ? "Creates the booking from this quotation, then a payment link for the deposit." : "Creates a payment link for the deposit."}>
+        <div className="space-y-4">
+          <Field label="Deposit amount (₹)" hint={`Quotation total ${formatINR(itinerary.totalPrice)}`} error={!valid ? "Enter a whole amount up to the total" : undefined}>
+            <input type="number" min={1} max={itinerary.totalPrice} className={inputClass} value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </Field>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" className="h-4 w-4 accent-plum-600" checked={send} onChange={(e) => setSend(e.target.checked)} /> Email the pay link to the customer
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button loading={collect.isPending} disabled={!valid} onClick={() => void submit()}>
+              {itinerary.status === "ACCEPTED" ? "Create booking and link" : "Create link"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
 /** Share link, email, withdraw, convert, duplicate, delete. */
 /** What happens once the quotation exists: the customer's link, and turning it into a booking. Kept apart from the main buttons. */
 function ShareActions({ itinerary }: { itinerary: ItineraryDetail }) {
   const ability = useAbility("admin");
   const navigate = useNavigate();
   const unshare = useUnshareItinerary();
+  const extend = useExtendItinerary();
+  const [extendDays, setExtendDays] = useState("3");
   const send = useSendItinerary();
   const convert = useConvertItinerary();
   const canUpdate = ability.can("update", "Itinerary");
@@ -591,7 +706,7 @@ function ShareActions({ itinerary }: { itinerary: ItineraryDetail }) {
             <Button variant="secondary" size="sm" onClick={() => void copyLink()}>
               <Copy className="h-4 w-4" aria-hidden /> Copy
             </Button>
-            <a href={itinerary.shareUrl} target="_blank" rel="noreferrer" className={buttonClass("secondary", "sm")}>
+            <a href={`${itinerary.shareUrl}?preview=1`} target="_blank" rel="noreferrer" className={buttonClass("secondary", "sm")} title="See it as the customer does, without counting a visit">
               <ExternalLink className="h-4 w-4" aria-hidden /> Preview
             </a>
             {canUpdate && (
@@ -611,6 +726,23 @@ function ShareActions({ itinerary }: { itinerary: ItineraryDetail }) {
               </Button>
             )}
           </div>
+          <a href={`https://wa.me/?text=${encodeURIComponent(`Hi ${itinerary.customer?.fullName ?? ""}, here is your proposal "${itinerary.title}": ${itinerary.shareUrl}`)}`} target="_blank" rel="noreferrer" className={buttonClass("secondary", "sm", "w-full")}>
+            <MessageCircle className="h-4 w-4" aria-hidden /> Send on WhatsApp
+          </a>
+          {canUpdate && (
+            <div className="flex gap-2">
+              <select aria-label="Extend by" value={extendDays} onChange={(e) => setExtendDays(e.target.value)} className={`${inputClass} w-auto flex-1`}>
+                {QUOTE_VALIDITY_DAYS.map((d) => (
+                  <option key={d} value={d}>
+                    Extend: valid {quoteValidityLabel(d)} from now
+                  </option>
+                ))}
+              </select>
+              <Button variant="secondary" size="sm" loading={extend.isPending} onClick={() => void run(() => extend.mutateAsync({ id: itinerary.id, validForDays: Number(extendDays) }), "Validity extended")}>
+                Extend
+              </Button>
+            </div>
+          )}
           {canUpdate && (
             <Button variant="ghost" size="sm" className="w-full" onClick={() => void run(() => unshare.mutateAsync(itinerary.id), "Link withdrawn")}>
               <Undo2 className="h-4 w-4" aria-hidden /> Withdraw link
@@ -618,9 +750,10 @@ function ShareActions({ itinerary }: { itinerary: ItineraryDetail }) {
           )}
         </div>
       )}
+      {itinerary.deposit && canUpdate && ability.can("collect", "Booking") && <DepositPanel itinerary={itinerary} deposit={itinerary.deposit} />}
       {canConvert && (
         <Button
-          variant={itinerary.status === "ACCEPTED" ? "primary" : "secondary"}
+          variant="secondary"
           className="w-full"
           loading={convert.isPending}
           onClick={() =>
@@ -650,6 +783,7 @@ function ActionsBar({ itinerary, onDeleted }: { itinerary: ItineraryDetail; onDe
   const duplicate = useDuplicateItinerary();
   const remove = useDeleteItinerary();
   const [days, setDays] = useState("1");
+  const [breakup, setBreakup] = useState(itinerary.showBreakup);
   const [pdfMenu, setPdfMenu] = useState(false);
   const canUpdate = ability.can("update", "Itinerary");
 
@@ -716,8 +850,25 @@ function ActionsBar({ itinerary, onDeleted }: { itinerary: ItineraryDetail; onDe
               </option>
             ))}
           </select>
-          <Button onClick={() => void run(() => share.mutateAsync({ id: itinerary.id, validForDays: Number(days) }), "Shared — copy the link or email it")} loading={share.isPending}>
+          <label className="flex items-center gap-1.5 text-xs text-ink-700" title="Off: the customer sees the items and one package price">
+            <input type="checkbox" className="h-4 w-4 accent-plum-600" checked={breakup} onChange={(e) => setBreakup(e.target.checked)} /> Show price per item
+          </label>
+          <Button onClick={() => void run(() => share.mutateAsync({ id: itinerary.id, validForDays: Number(days), showBreakup: breakup }), "Shared — copy the link or email it")} loading={share.isPending}>
             <Link2 className="h-4 w-4" aria-hidden /> Share with customer
+          </Button>
+        </>
+      )}
+      {canUpdate && itinerary.status === "SHARED" && (itinerary.declinedAt || itinerary.changesRequestedAt) && (
+        <>
+          <select aria-label="Link valid for" value={days} onChange={(e) => setDays(e.target.value)} className={`${inputClass} w-auto`}>
+            {QUOTE_VALIDITY_DAYS.map((d) => (
+              <option key={d} value={d}>
+                Valid {quoteValidityLabel(d)}
+              </option>
+            ))}
+          </select>
+          <Button onClick={() => void run(() => share.mutateAsync({ id: itinerary.id, validForDays: Number(days), showBreakup: itinerary.showBreakup }), "Shared again — the customer's link shows the updated plan")} loading={share.isPending}>
+            <Link2 className="h-4 w-4" aria-hidden /> Share the updated plan
           </Button>
         </>
       )}
