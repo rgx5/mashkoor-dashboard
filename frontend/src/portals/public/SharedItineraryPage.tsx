@@ -1,4 +1,4 @@
-import { PRODUCT_TYPE_LABELS, type PublicItinerary } from "@mashkoor/shared";
+import { formatMoney, lineTotal, PRODUCT_TYPE_LABELS, type PublicItinerary } from "@mashkoor/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, Check, CheckCircle2, MapPin, Phone, Printer, ShieldAlert, Users, X } from "lucide-react";
 import { useState } from "react";
@@ -48,8 +48,13 @@ export function SharedItineraryPage() {
     }
   };
 
+  // Rupee lines carry discount and tax; converted lines arrive as ready line amounts.
+  const lineTotalFor = (l: PublicItinerary["lines"][number]) => (trip.currency === "INR" ? lineTotal(l) : l.quantity * l.unitPrice);
   const accepted = trip.status === "ACCEPTED" || trip.status === "CONVERTED";
-  const total = trip.lines.reduce((sum, l) => sum + l.quantity * l.unitPrice, 0) || trip.totalPrice;
+  const total = trip.totalPrice;
+  const money = (n: number) => (trip.currency === "INR" ? formatINR(n) : formatMoney(n, trip.currency));
+  // What separates the listed items from the quoted price, so the page adds up.
+  const adjustment = total - trip.lines.reduce((sum, l) => sum + lineTotalFor(l), 0);
   // A "1. Title" line on its own gets a heading treatment, like the PDF; the rest reads as its body text.
   const termLines = (trip.terms ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
 
@@ -160,14 +165,20 @@ export function SharedItineraryPage() {
                     {l.description}
                     {l.quantity > 1 && <span className="text-ink-500"> × {l.quantity}</span>}
                   </span>
-                  <span className="font-semibold tabular-nums">{formatINR(l.quantity * l.unitPrice)}</span>
+                  <span className="font-semibold tabular-nums">{money(lineTotalFor(l))}</span>
                 </li>
               ))}
             </ul>
           )}
+          {trip.lines.length > 0 && Math.abs(adjustment) >= 0.005 && (
+            <p className="flex justify-between gap-3 border-t border-line px-6 py-2.5 text-sm">
+              <span>{adjustment < 0 ? "Discount" : "Adjustment"}</span>
+              <span className="font-semibold tabular-nums">{money(adjustment)}</span>
+            </p>
+          )}
           <div className="mt-2 flex items-baseline justify-between bg-plum-50/60 px-6 py-4">
             <span className="text-sm font-semibold">Total</span>
-            <span className="font-display text-2xl font-semibold text-plum-700 tabular-nums">{formatINR(total)}</span>
+            <span className="font-display text-2xl font-semibold text-plum-700 tabular-nums">{money(total)}</span>
           </div>
           {trip.validUntil && !accepted && <p className="px-6 pb-4 text-right text-xs text-ink-500">{trip.expired ? "This quote has expired" : `Valid until ${formatDate(trip.validUntil)}`}</p>}
         </section>

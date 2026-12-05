@@ -1094,6 +1094,12 @@ model Itinerary {
   flights               Json            @default("[]")
   hotels                Json            @default("[]")
   totalPrice            Int             @default(0)
+  /// The currency the customer is quoted the final amount in; "INR" = rupees. totalPrice above stays in rupees.
+  quoteCurrency       String          @default("INR")
+  /// INR per 1 unit of quoteCurrency, saved with the quotation.
+  quoteFxRate         Float?
+  /// A final amount typed by hand in quoteCurrency; null = totalPrice / quoteFxRate.
+  quoteAmount         Float?
   currency              String          @default("INR")
   shareToken            String?         @unique
   sharedAt              DateTime?

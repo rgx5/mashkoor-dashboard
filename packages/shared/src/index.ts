@@ -23,6 +23,7 @@ export * from "./partners";
 export * from "./payments";
 export * from "./phone";
 export * from "./pricing";
+export * from "./quote-currency";
 export * from "./reports";
 export * from "./search";
 export * from "./wallet";

@@ -276,6 +276,10 @@ const itineraryBase = z.object({
   paymentSchedule: z.array(paymentScheduleItemSchema).max(8).default([]),
   flights: z.array(flightSegmentSchema).max(12).default([]),
   hotels: z.array(hotelStaySchema).max(12).default([]),
+  /** The currency the final amount is quoted in; see quote-currency.ts. */
+  quoteCurrency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, "Choose a currency").default("INR"),
+  quoteFxRate: z.coerce.number().positive("Enter a rate greater than 0").nullable().optional(),
+  quoteAmount: z.coerce.number().positive("Enter an amount greater than 0").nullable().optional(),
 });
 
 export const itineraryInputSchema = itineraryBase.refine((v) => !v.travelFrom || !v.travelTo || v.travelTo >= v.travelFrom, { path: ["travelTo"], message: "Return must be after departure" });
@@ -339,6 +343,9 @@ export interface ItineraryRow {
   destination: string | null;
   travelFrom: string | null;
   totalPrice: number;
+  /** What the customer is quoted: "INR" and the same as totalPrice, unless the quotation is in another currency. */
+  quoteCurrency: string;
+  quoteTotal: number;
   viewCount: number;
   shareUrl: string | null;
   validUntil: string | null;
@@ -359,6 +366,8 @@ export interface ItineraryDetail extends ItineraryRow {
   quoteDescription: string | null;
   quoteNotes: string | null;
   adjustment: number;
+  quoteFxRate: number | null;
+  quoteAmount: number | null;
   fullPaymentDueDate: string | null;
   paymentSchedule: PaymentScheduleItem[];
   flights: FlightSegment[];

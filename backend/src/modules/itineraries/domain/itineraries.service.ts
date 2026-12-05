@@ -1,23 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { subject } from "@casl/ability";
 import { accessibleBy } from "@casl/prisma";
-import {
-  itineraryTotal,
-  lineTotal,
-  type BookingData,
-  type ItineraryData,
-  type ItineraryDay,
-  type ItineraryDetail,
-  type ItineraryLine,
-  type FlightSegment,
-  type HotelStay,
-  type PaymentScheduleItem,
-  type ItineraryListQuery,
-  type ItineraryRow,
-  type ItineraryUpdateData,
-  type Paginated,
-  type PublicItinerary,
-} from "@mashkoor/shared";
+import { itineraryTotal, lineTotal, type BookingData, type ItineraryData, type ItineraryDay, type ItineraryDetail, type ItineraryLine, type FlightSegment, type HotelStay, type PaymentScheduleItem, type ItineraryListQuery, type ItineraryRow, type ItineraryUpdateData, type Paginated, type PublicItinerary, BASE_CURRENCY, isForeignQuote, quoteFactor, quoteFinalAmount, round2 } from "@mashkoor/shared";
 import { Prisma, type Itinerary } from "@prisma/client";
 import { fromDateOnly, orderByFrom, paginate, toDateOnly, toIso, userRef, userRefSelect } from "../../../common/serialize";
 import { AuditService } from "../../../core/audit/audit.service";
@@ -81,6 +65,8 @@ export class ItinerariesService {
       destination: i.destination,
       travelFrom: toDateOnly(i.travelFrom),
       totalPrice: i.totalPrice,
+      quoteCurrency: i.quoteCurrency,
+      quoteTotal: quoteFinalAmount(i.totalPrice, i),
       viewCount: i.viewCount,
       shareUrl: this.shareUrl(i.shareToken),
       validUntil: toIso(i.validUntil),
@@ -104,6 +90,8 @@ export class ItinerariesService {
       quoteDescription: i.quoteDescription,
       quoteNotes: i.quoteNotes,
       adjustment: i.adjustment,
+      quoteFxRate: i.quoteFxRate,
+      quoteAmount: i.quoteAmount,
       fullPaymentDueDate: toDateOnly(i.fullPaymentDueDate),
       paymentSchedule: (i.paymentSchedule as unknown as PaymentScheduleItem[]) ?? [],
       flights: (i.flights as unknown as FlightSegment[]) ?? [],
@@ -169,12 +157,14 @@ export class ItinerariesService {
 
     const { travelFrom, travelTo, ownerId, paymentSchedule, flights, hotels, fullPaymentDueDate, ...rest } = input;
     await this.assertManager(rest.relationshipManagerId);
+    const quote = this.quoteFields(rest.quoteCurrency, rest.quoteFxRate ?? null, rest.quoteAmount ?? null);
     // A new quotation starts from the company's standard terms unless the author wrote their own.
     const terms = rest.terms ?? (input.isTemplate ? null : (await this.company.get()).defaultTerms);
     const created = await this.prisma.$transaction(async (tx) => {
       const itinerary = await tx.itinerary.create({
         data: {
           ...rest,
+          ...quote,
           terms,
           paymentSchedule: paymentSchedule as unknown as Prisma.InputJsonValue,
           flights: flights as unknown as Prisma.InputJsonValue,
@@ -224,6 +214,12 @@ export class ItinerariesService {
     if (lines || rest.adjustment !== undefined) {
       data.totalPrice = itineraryTotal(lines ?? ((before.lines as unknown as ItineraryLine[]) ?? []), rest.adjustment ?? before.adjustment);
     }
+    if (rest.quoteCurrency !== undefined || rest.quoteFxRate !== undefined || rest.quoteAmount !== undefined) {
+      Object.assign(
+        data,
+        this.quoteFields(rest.quoteCurrency ?? before.quoteCurrency, rest.quoteFxRate !== undefined ? rest.quoteFxRate : before.quoteFxRate, rest.quoteAmount !== undefined ? rest.quoteAmount : before.quoteAmount),
+      );
+    }
     if (customerId !== undefined) data.customerId = customerId;
     if (leadId !== undefined) data.leadId = leadId;
     if (isTemplate !== undefined) {
@@ -235,6 +231,13 @@ export class ItinerariesService {
     await this.prisma.itinerary.update({ where: { id }, data });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.updated", entityType: "Itinerary", entityId: id, before: { title: before.title, totalPrice: before.totalPrice }, after: { fields: Object.keys(input) } });
     return this.detail(id);
+  }
+
+  /** A rupee quotation carries no rate or typed amount; a foreign one needs a rate (a typed amount alone is not enough to convert items). */
+  private quoteFields(quoteCurrency: string, quoteFxRate: number | null, quoteAmount: number | null) {
+    if (quoteCurrency === BASE_CURRENCY) return { quoteCurrency, quoteFxRate: null, quoteAmount: null };
+    if (!quoteFxRate) throw AppError.conflict(`Enter the exchange rate for ${quoteCurrency}`);
+    return { quoteCurrency, quoteFxRate, quoteAmount: quoteAmount === null ? null : round2(quoteAmount) };
   }
 
   /** The relationship manager is printed on the quotation, so it must be someone who works here. */
@@ -290,6 +293,9 @@ export class ItinerariesService {
       quoteDescription: null,
       quoteNotes: null,
       adjustment: source.adjustment,
+      quoteCurrency: source.quoteCurrency,
+      quoteFxRate: source.quoteFxRate,
+      quoteAmount: null,
       fullPaymentDueDate: null,
       paymentSchedule: [],
       flights: d.flights,
@@ -444,12 +450,12 @@ export class ItinerariesService {
       adults: i.adults,
       children: i.children,
       days: (i.days as unknown as ItineraryDay[]) ?? [],
-      lines: (i.lines as unknown as ItineraryLine[]) ?? [],
+      lines: this.publicLines(i),
       inclusions: i.inclusions,
       exclusions: i.exclusions,
       terms: i.terms,
-      totalPrice: i.totalPrice,
-      currency: i.currency,
+      totalPrice: quoteFinalAmount(i.totalPrice, i),
+      currency: isForeignQuote(i) ? i.quoteCurrency : i.currency,
       status: i.status,
       validUntil: toIso(i.validUntil),
       expired: i.status === "SHARED" && !!i.validUntil && i.validUntil < new Date(),
@@ -457,6 +463,14 @@ export class ItinerariesService {
       customerName: customer?.fullName ?? null,
       company: { name: company.name ?? "Mashkoor International Tourism", phones: company.phones ?? [], email: company.email ?? null },
     };
+  }
+
+  /** In another currency each item is sent as its converted line total, with nothing left that would reveal rupee prices or rates. */
+  private publicLines(i: Itinerary): ItineraryLine[] {
+    const lines = (i.lines as unknown as ItineraryLine[]) ?? [];
+    if (!isForeignQuote(i)) return lines;
+    const factor = quoteFactor(i.totalPrice, i);
+    return lines.map((l) => ({ kind: l.kind, description: l.description, detail: l.detail ?? null, quantity: l.quantity, unitPrice: round2(lineTotal(l) * factor) / l.quantity, currency: i.quoteCurrency, foreignAmount: null, fxRate: null, discount: 0, taxPercent: 0 }));
   }
 
   // ─── Helpers ──────────────────────────────────────────────────────────────

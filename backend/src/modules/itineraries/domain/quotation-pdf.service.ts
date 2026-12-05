@@ -55,6 +55,7 @@ export class QuotationPdfService {
       lines: it.lines,
       adjustment: it.adjustment,
       total: it.totalPrice,
+      quote: it,
       packageLabel: "Package price",
       schedule,
       flights: it.flights,

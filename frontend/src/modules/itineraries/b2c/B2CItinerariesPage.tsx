@@ -1,7 +1,7 @@
-import { ITINERARY_STATUS_LABELS, PRODUCT_TYPE_LABELS } from "@mashkoor/shared";
+import { formatMoney, ITINERARY_STATUS_LABELS, PRODUCT_TYPE_LABELS } from "@mashkoor/shared";
 import { Compass, ExternalLink } from "lucide-react";
 import { errorMessage } from "@/core/api/errors";
-import { formatDate, formatINR } from "@/core/format";
+import { formatDate } from "@/core/format";
 import { Badge, Card, EmptyState, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { useMyItineraries } from "@/modules/bookings/b2c/api";
@@ -32,7 +32,7 @@ export function B2CItinerariesPage() {
             </div>
             <div className="flex items-center gap-3">
               <Badge tone={i.status === "ACCEPTED" || i.status === "CONVERTED" ? "green" : "plum"}>{ITINERARY_STATUS_LABELS[i.status]}</Badge>
-              <span className="font-semibold">{formatINR(i.totalPrice)}</span>
+              <span className="font-semibold">{formatMoney(i.quoteTotal, i.quoteCurrency)}</span>
               {i.shareUrl && (
                 <a href={i.shareUrl} className="inline-flex items-center gap-1 text-sm font-semibold text-plum-700 hover:underline">
                   View <ExternalLink className="h-3.5 w-3.5" aria-hidden />

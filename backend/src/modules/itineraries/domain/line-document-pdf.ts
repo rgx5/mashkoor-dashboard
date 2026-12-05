@@ -1,4 +1,4 @@
-import { lineTotal, type CompanyProfile, type FlightSegment, type HotelStay, type ItineraryDay, type ItineraryLine } from "@mashkoor/shared";
+import { convertInstalments, formatMoney, isForeignQuote, lineTotal, quoteFactor, quoteFinalAmount, round2, type QuoteCurrencyFields, type CompanyProfile, type FlightSegment, type HotelStay, type ItineraryDay, type ItineraryLine } from "@mashkoor/shared";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import PDFDocument from "pdfkit";
@@ -49,6 +49,8 @@ export interface LineDocument {
   lines: ItineraryLine[];
   adjustment: number;
   total: number;
+  /** Set to print every amount in another currency. The figures above stay in rupees; only the print is converted. */
+  quote?: QuoteCurrencyFields;
   /** Rows added under the total on an invoice: what is paid, what is left. */
   afterTotal?: { label: string; value: number; big?: boolean }[];
   /** Label of the single price when printed without a breakup. */
@@ -98,7 +100,13 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   const BOTTOM = doc.page.height - 60;
   const font = (bold = false) => doc.font(fonts ? (bold ? fonts.bold : fonts.regular) : bold ? "Helvetica-Bold" : "Helvetica");
   const sym = fonts ? "₹" : "Rs.";
-  const money = (n: number) => `${sym} ${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  const foreign = d.quote && isForeignQuote(d.quote) ? d.quote : null;
+  const factor = foreign ? quoteFactor(d.total, foreign) : 1;
+  const printed = (n: number) => (foreign ? formatMoney(n, foreign.quoteCurrency) : `${sym} ${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })}`);
+  /** A rupee figure, printed in the document's currency. */
+  const money = (n: number) => printed(foreign ? round2(n * factor) : n);
+  /** The same, inside the item table: a bare number in another currency, as the heading names it. */
+  const itemMoney = (n: number) => (foreign ? round2(n * factor).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : money(n));
   const moneyExact = (n: number) => `${sym} ${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const ensure = (h: number) => {
     if (doc.y + h > BOTTOM) doc.addPage();
@@ -242,7 +250,8 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   }
 
   // ── Pricing ───────────────────────────────────────────────────────────
-  section(d.kind === "INVOICE" ? "Items" : "Pricing");
+  // In another currency the item columns are too narrow to repeat the code, so the heading carries it once.
+  section(`${d.kind === "INVOICE" ? "Items" : "Pricing"}${foreign ? ` (${foreign.quoteCurrency})` : ""}`);
   const wNo = 26;
   const wQty = breakup ? 32 : 60;
   const wPrice = breakup ? 70 : 0;
@@ -274,7 +283,7 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   d.lines.forEach((l, i) => {
     const detail = l.detail ?? "";
     // What the supplier actually billed, for a foreign-currency line — informational only; unitPrice (INR) is the figure everything uses.
-    const fxNote = breakup && l.currency && l.currency !== "INR" && l.foreignAmount != null && l.fxRate ? `${l.currency} ${l.foreignAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ${moneyExact(l.fxRate)}/${l.currency}` : "";
+    const fxNote = !foreign && breakup && l.currency && l.currency !== "INR" && l.foreignAmount != null && l.fxRate ? `${l.currency} ${l.foreignAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} @ ${moneyExact(l.fxRate)}/${l.currency}` : "";
     const inner = wName - PAD * 2;
     const th = heightOf(l.description, inner, true);
     const dh = detail ? heightOf(detail, inner) + 2 : 0;
@@ -297,11 +306,11 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
     if (fxNote) write(fxNote, pxs[1]! + PAD, y0 + PAD + th + dh + 2, { w: inner, color: GREY });
     write(String(l.quantity), pxs[2]! + PAD, y0 + PAD, { w: wQty - PAD * 2, align: "right", oneLine: true });
     if (breakup) {
-      write(money(l.unitPrice), pxs[3]! + PAD, y0 + PAD, { w: wPrice - PAD * 2, align: "right", oneLine: true });
-      write(l.discount ? money(l.discount) : "—", pxs[4]! + PAD, y0 + PAD, { w: wLess - PAD * 2, align: "right", color: l.discount ? BLACK : GREY, oneLine: true });
-      write(tax ? money(tax) : "—", pxs[5]! + PAD, y0 + PAD, { w: wTax - PAD * 2, align: "right", color: tax ? BLACK : GREY, oneLine: true });
+      write(itemMoney(l.unitPrice), pxs[3]! + PAD, y0 + PAD, { w: wPrice - PAD * 2, align: "right", oneLine: true });
+      write(l.discount ? itemMoney(l.discount) : "—", pxs[4]! + PAD, y0 + PAD, { w: wLess - PAD * 2, align: "right", color: l.discount ? BLACK : GREY, oneLine: true });
+      write(tax ? itemMoney(tax) : "—", pxs[5]! + PAD, y0 + PAD, { w: wTax - PAD * 2, align: "right", color: tax ? BLACK : GREY, oneLine: true });
       if ((l.taxPercent ?? 0) > 0) write(`${l.taxPercent}%`, pxs[5]! + PAD, y0 + PAD + 14, { w: wTax - PAD * 2, align: "right", color: GREY, oneLine: true });
-      write(money(lineTotal(l)), pxs[6]! + PAD, y0 + PAD, { w: wTotal - PAD * 2, align: "right", bold: true, oneLine: true });
+      write(itemMoney(lineTotal(l)), pxs[6]! + PAD, y0 + PAD, { w: wTotal - PAD * 2, align: "right", bold: true, oneLine: true });
     }
     doc.y = y0 + h;
   });
@@ -316,11 +325,17 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   ensure(110);
   doc.y += 12;
   const subTotal = d.lines.reduce((n, l) => n + lineTotal(l), 0);
+  // In another currency the sub total is the sum of the printed lines, and any rounding shows in the adjustment, so the page adds up.
+  const shownSub = foreign ? round2(d.lines.reduce((n, l) => n + round2(lineTotal(l) * factor), 0)) : subTotal;
+  const shownTotal = foreign ? quoteFinalAmount(d.total, foreign) : d.total;
+  const shownAdjustment = foreign ? round2(shownTotal - shownSub) : d.adjustment;
   const tw = 270;
   const tx = M + W - tw;
   const labelW = 120;
   const totalRows: { label: string; value: string; big?: boolean }[] = [
-    ...(breakup ? [{ label: "Sub total", value: money(subTotal) }, ...(d.adjustment ? [{ label: "Adjustment", value: money(d.adjustment) }] : []), { label: "Total", value: money(d.total), big: true }] : [{ label: d.packageLabel, value: money(d.total), big: true }]),
+    ...(breakup
+      ? [{ label: "Sub total", value: printed(shownSub) }, ...(shownAdjustment ? [{ label: d.adjustment ? "Adjustment" : "Rounding", value: printed(shownAdjustment) }] : []), { label: "Total", value: printed(shownTotal), big: true }]
+      : [{ label: d.packageLabel, value: printed(shownTotal), big: true }]),
     ...(d.afterTotal ?? []).map((r) => ({ label: r.label, value: money(r.value), big: r.big })),
   ];
   for (const r of totalRows) {
@@ -341,7 +356,7 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   }
   if (d.schedule?.length) {
     section("Payment schedule");
-    table([{ label: "Payment", width: W * 0.45 }, { label: "Due date", width: W * 0.3 }, { label: "Amount", width: W * 0.25, align: "right" }], d.schedule.map((p) => [p.label, p.date, money(p.amount)]));
+    table([{ label: "Payment", width: W * 0.45 }, { label: "Due date", width: W * 0.3 }, { label: "Amount", width: W * 0.25, align: "right" }], (foreign ? convertInstalments(d.schedule, d.total, foreign) : d.schedule).map((p) => [p.label, p.date, printed(p.amount)]));
   }
 
   // ── Flights and hotels, when they were filled in ──────────────────────

@@ -49,6 +49,7 @@ import {
 import { itineraryTone } from "./ItinerariesPage";
 import { explainFieldErrors } from "./lineErrors";
 import { PricingCard } from "./PricingCard";
+import { QuoteCurrencyCard } from "./QuoteCurrencyCard";
 
 interface FormState {
   title: string;
@@ -76,9 +77,12 @@ interface FormState {
   fullPaymentDueDate: string;
   flights: FlightSegment[];
   hotels: HotelStay[];
+  quoteCurrency: string;
+  quoteFxRate: number | null;
+  quoteAmount: number | null;
 }
 
-const emptyForm: FormState = { title: "", productType: "HOLIDAY", tripType: "FIT", isTemplate: false, customerId: "", leadId: "", relationshipManagerId: "", destination: "", travelFrom: "", travelTo: "", adults: 2, children: 0, days: [], lines: [], inclusions: "", exclusions: "", terms: "", paymentSchedule: [], subject: "", quoteDescription: "", quoteNotes: "", adjustment: 0, fullPaymentDueDate: "", flights: [], hotels: [] };
+const emptyForm: FormState = { quoteCurrency: "INR", quoteFxRate: null, quoteAmount: null, title: "", productType: "HOLIDAY", tripType: "FIT", isTemplate: false, customerId: "", leadId: "", relationshipManagerId: "", destination: "", travelFrom: "", travelTo: "", adults: 2, children: 0, days: [], lines: [], inclusions: "", exclusions: "", terms: "", paymentSchedule: [], subject: "", quoteDescription: "", quoteNotes: "", adjustment: 0, fullPaymentDueDate: "", flights: [], hotels: [] };
 
 const fromDetail = (d: ItineraryDetail): FormState => ({
   title: d.title,
@@ -106,6 +110,9 @@ const fromDetail = (d: ItineraryDetail): FormState => ({
   fullPaymentDueDate: d.fullPaymentDueDate ?? "",
   flights: d.flights,
   hotels: d.hotels,
+  quoteCurrency: d.quoteCurrency,
+  quoteFxRate: d.quoteFxRate,
+  quoteAmount: d.quoteAmount,
 });
 
 const splitLines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -136,6 +143,9 @@ const toPayload = (f: FormState) => ({
   fullPaymentDueDate: f.fullPaymentDueDate || null,
   flights: f.flights,
   hotels: f.hotels,
+  quoteCurrency: f.quoteCurrency,
+  quoteFxRate: f.quoteCurrency === "INR" ? null : f.quoteFxRate,
+  quoteAmount: f.quoteCurrency === "INR" ? null : f.quoteAmount,
 });
 
 /** Turns the server's `lines.2.description`-style paths into plain sentences, and says which pricing lines are at fault. */
@@ -343,6 +353,8 @@ export function ItineraryEditorPage() {
             onClearBad={() => setBadLines(new Set())}
             onChange={(changes) => patch(changes)}
           />
+
+          <QuoteCurrencyCard value={form} total={total} currencies={currencies ?? []} canEdit={canEdit} onChange={(changes) => patch(changes)} />
 
           <Card className="grid gap-4 p-5 sm:grid-cols-2">
             <h2 className="text-base font-semibold sm:col-span-2">Quotation details</h2>
