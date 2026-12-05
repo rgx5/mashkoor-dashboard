@@ -1,3 +1,4 @@
+import { formatMoney } from "@mashkoor/shared";
 import { ITINERARY_STATUS_LABELS, ITINERARY_STATUSES, PRODUCT_TYPE_LABELS, type ItineraryRow, type ItineraryStatus } from "@mashkoor/shared";
 import { Archive, CalendarRange, Plus, Trash2, Undo2 } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
@@ -61,7 +62,12 @@ export function ItinerariesPage() {
           { key: "status", header: "Status", cell: (i: ItineraryRow) => <Badge tone={itineraryTone(i.status)}>{ITINERARY_STATUS_LABELS[i.status]}</Badge> },
           { key: "views", header: "Views", cell: (i: ItineraryRow) => (i.status === "DRAFT" ? "—" : i.viewCount) },
         ]),
-    { key: "total", header: "Price", className: "text-right", cell: (i) => <span className="font-semibold">{i.totalPrice ? formatINR(i.totalPrice) : "—"}</span> },
+    { key: "total", header: "Price", className: "text-right", cell: (i) => (
+      <span className="font-semibold">
+        {i.totalPrice ? formatINR(i.totalPrice) : "—"}
+        {i.quoteCurrency !== "INR" && <span className="block text-xs font-normal text-ink-500">quoted {formatMoney(i.quoteTotal, i.quoteCurrency)}</span>}
+      </span>
+    ) },
     { key: "updated", header: view === "archive" ? "Archived" : "Updated", cell: (i) => <span className="text-ink-500">{timeAgo(view === "archive" ? (i.archivedAt ?? i.updatedAt) : i.updatedAt)}</span> },
     {
       key: "actions",
