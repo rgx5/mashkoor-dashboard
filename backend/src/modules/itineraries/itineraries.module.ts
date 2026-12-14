@@ -1,19 +1,24 @@
 import { RequireFeatures } from "../../core/features/require-features";
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Module, Res, StreamableFile } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Module, Req, Res, StreamableFile } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
 import { Throttle } from "@nestjs/throttler";
 import {
   itineraryAcceptSchema,
+  itineraryChangesSchema,
+  itineraryDeclineSchema,
+  itineraryDepositSchema,
+  itineraryExtendSchema,
   itineraryInputSchema,
   itineraryListQuerySchema,
   itineraryShareSchema,
   itineraryUpdateSchema,
   type ItineraryData,
+  type ItineraryDepositInput,
   type ItineraryListQuery,
   type ItineraryShareInput,
   type ItineraryUpdateData,
 } from "@mashkoor/shared";
-import type { Response } from "express";
+import type { Request, Response } from "express";
 import { z } from "zod";
 import { CurrentUser, Public, PortalController } from "../../core/auth/decorators";
 import type { RequestUser } from "../../core/auth/request-user";
@@ -23,6 +28,7 @@ import { ActivitiesModule } from "../activities/activities.module";
 import { BookingsModule } from "../bookings/bookings.module";
 import { CustomersModule } from "../customers/customers.module";
 import { CompanyModule } from "../company/company.module";
+import { PaymentsModule } from "../payments/payments.module";
 import { ItinerariesService } from "./domain/itineraries.service";
 import { QuotationPdfService } from "./domain/quotation-pdf.service";
 
@@ -95,7 +101,22 @@ export class AdminItinerariesController {
   @HttpCode(200)
   @CheckAbility("update", "Itinerary")
   share(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodPipe(itineraryShareSchema)) body: ItineraryShareInput) {
-    return this.itineraries.share(actor, id, body.validForDays);
+    return this.itineraries.share(actor, id, body.validForDays, body.showBreakup);
+  }
+
+  /** Creates the booking (if there is none) and the deposit payment link for an accepted proposal, and emails it. */
+  @Post(":id/deposit")
+  @HttpCode(200)
+  @CheckAbility("update", "Itinerary")
+  deposit(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodPipe(itineraryDepositSchema)) body: ItineraryDepositInput) {
+    return this.itineraries.collectDeposit(actor, id, body);
+  }
+
+  @Post(":id/extend")
+  @HttpCode(200)
+  @CheckAbility("update", "Itinerary")
+  extend(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodPipe(itineraryExtendSchema)) body: { validForDays: number }) {
+    return this.itineraries.extend(actor, id, body.validForDays);
   }
 
   @Post(":id/unshare")
@@ -127,17 +148,43 @@ export class AdminItinerariesController {
 @Controller("public/itineraries")
 @RequireFeatures("quotations")
 export class PublicItinerariesController {
-  constructor(private readonly itineraries: ItinerariesService) {}
+  constructor(
+    private readonly itineraries: ItinerariesService,
+    private readonly quotations: QuotationPdfService,
+  ) {}
 
+  /** `?preview=1` is a staff member looking at their own proposal: it is not counted as a visit and sends no alert. */
   @Get(":token")
-  view(@Param("token") token: string) {
-    return this.itineraries.viewByToken(token);
+  view(@Param("token") token: string, @Query("preview") preview: string | undefined, @Headers("user-agent") userAgent: string | undefined) {
+    return this.itineraries.viewByToken(token, { userAgent, preview: preview === "1" });
+  }
+
+  @Get(":token/pdf")
+  async pdf(@Param("token") token: string, @Query("breakup") breakup: string | undefined, @Res({ passthrough: true }) res: Response) {
+    const file = await this.quotations.renderByToken(token, breakup === undefined ? undefined : breakup !== "false");
+    res.set({ "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${file.fileName}"`, "Cache-Control": "private, no-store" });
+    return new StreamableFile(file.data);
   }
 
   @Post(":token/accept")
   @HttpCode(200)
-  accept(@Param("token") token: string, @Body(new ZodPipe(itineraryAcceptSchema)) body: { name: string }) {
-    return this.itineraries.acceptByToken(token, body.name);
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  accept(@Param("token") token: string, @Body(new ZodPipe(itineraryAcceptSchema)) body: { name: string }, @Req() req: Request) {
+    return this.itineraries.acceptByToken(token, body, { ip: req.ip, userAgent: req.headers["user-agent"] });
+  }
+
+  @Post(":token/decline")
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  decline(@Param("token") token: string, @Body(new ZodPipe(itineraryDeclineSchema)) body: { reason: string | null }) {
+    return this.itineraries.declineByToken(token, body.reason);
+  }
+
+  @Post(":token/changes")
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  changes(@Param("token") token: string, @Body(new ZodPipe(itineraryChangesSchema)) body: { message: string }) {
+    return this.itineraries.requestChangesByToken(token, body.message);
   }
 }
 
@@ -155,7 +202,7 @@ export class B2CItinerariesController {
 
 /** M10 · Itineraries. */
 @Module({
-  imports: [ActivitiesModule, CustomersModule, BookingsModule, CompanyModule],
+  imports: [ActivitiesModule, CustomersModule, BookingsModule, CompanyModule, PaymentsModule],
   controllers: [AdminItinerariesController, PublicItinerariesController, B2CItinerariesController],
   providers: [ItinerariesService, QuotationPdfService],
   exports: [ItinerariesService],

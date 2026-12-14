@@ -39,7 +39,13 @@ export class WalletService {
 
   /** Creates the wallet the first time a partner is approved. Idempotent. */
   async ensureAccount(partnerId: string, tx: Prisma.TransactionClient = this.prisma) {
-    return tx.walletAccount.upsert({ where: { partnerId }, update: {}, create: { partnerId } });
+    try {
+      return await tx.walletAccount.upsert({ where: { partnerId }, update: {}, create: { partnerId } });
+    } catch (error) {
+      // No such agency to hang a wallet on.
+      if ((error as { code?: string }).code === "P2003") throw AppError.notFound("Partner");
+      throw error;
+    }
   }
 
   async summary(actor: RequestUser, partnerId: string): Promise<WalletSummary> {

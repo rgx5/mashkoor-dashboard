@@ -19,6 +19,7 @@ import type { ForexPurchase, ForexTransaction, Prisma } from "@prisma/client";
 import { fromDateOnly, paginate, toDateOnly } from "../../../common/serialize";
 import { AuditService } from "../../../core/audit/audit.service";
 import type { RequestUser } from "../../../core/auth/request-user";
+import { assertBooksOpen } from "../../../core/books/period-lock";
 import { AppError } from "../../../core/http/app-error";
 import { SequenceService } from "../../../core/numbering/sequence.service";
 import { PrismaService } from "../../../core/prisma/prisma.service";
@@ -77,7 +78,7 @@ const purchaseRow = (p: ForexPurchase, people: Map<string, string>): ForexPurcha
 });
 
 /**
- * The forex desk. Mashkoor buys foreign currency from dealers (purchases), sells it to customers at its own sell rate with
+ * The forex desk. The company buys foreign currency from dealers (purchases), sells it to customers at its own sell rate with
  * the passport and PAN details the rules ask for, and can buy notes back. Stock is never typed in: it is every purchase and
  * buy-back less every sale, so it can't drift from the transactions. A mistake is cancelled with a reason, which puts the
  * stock back. The rupees that move land on the Accounts ledger.
@@ -246,8 +247,12 @@ export class ForexService {
     // Cancelling money-in-notes (a buy-back) takes those notes out of stock, so they must still be there.
     if (txn.type === "BUY") await this.assertStockCovers(txn.currency, txn.foreignAmount, "Those notes have already been sold on, so this buy-back can't be cancelled");
 
-    const updated = await this.prisma.forexTransaction.update({ where: { id }, data: { cancelledAt: new Date(), cancelReason: reason }, include: { customer: { select: { id: true, refNo: true } } } });
-    await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "forex.transaction_cancelled", entityType: "ForexTransaction", entityId: id, after: { refNo: txn.refNo, reason } });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await assertBooksOpen(tx, [istDate(txn.createdAt)], "a transaction from then can't be cancelled");
+      const row = await tx.forexTransaction.update({ where: { id }, data: { cancelledAt: new Date(), cancelReason: reason }, include: { customer: { select: { id: true, refNo: true } } } });
+      await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "forex.transaction_cancelled", entityType: "ForexTransaction", entityId: id, after: { refNo: txn.refNo, reason } }, tx);
+      return row;
+    });
     return txnRow(updated, await this.userNames([updated.createdById]));
   }
 
@@ -272,10 +277,14 @@ export class ForexService {
     const inrAmount = forexInr(input.foreignAmount, input.rate);
     if (inrAmount < 1) throw invalid("That comes to less than ₹1", "foreignAmount");
 
-    const created = await this.prisma.forexPurchase.create({
-      data: { currency: currency.code, foreignAmount: input.foreignAmount, rate: input.rate, inrAmount, supplier: input.supplier, paymentMethod: input.paymentMethod, purchaseDate: fromDateOnly(input.purchaseDate)!, reference: input.reference, notes: input.notes, createdById: actor.id },
+    const created = await this.prisma.$transaction(async (tx) => {
+      await assertBooksOpen(tx, [input.purchaseDate], "a purchase can't be dated then. Use a later date");
+      const row = await tx.forexPurchase.create({
+        data: { currency: currency.code, foreignAmount: input.foreignAmount, rate: input.rate, inrAmount, supplier: input.supplier, paymentMethod: input.paymentMethod, purchaseDate: fromDateOnly(input.purchaseDate)!, reference: input.reference, notes: input.notes, createdById: actor.id },
+      });
+      await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "forex.purchase_recorded", entityType: "ForexPurchase", entityId: row.id, after: { currency: currency.code, foreignAmount: input.foreignAmount, rate: input.rate, inrAmount, supplier: input.supplier } }, tx);
+      return row;
     });
-    await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "forex.purchase_recorded", entityType: "ForexPurchase", entityId: created.id, after: { currency: currency.code, foreignAmount: input.foreignAmount, rate: input.rate, inrAmount, supplier: input.supplier } });
     return purchaseRow(created, await this.userNames([actor.id]));
   }
 
@@ -286,8 +295,12 @@ export class ForexService {
     if (purchase.cancelledAt) throw AppError.conflict("This purchase is already cancelled");
     await this.assertStockCovers(purchase.currency, purchase.foreignAmount, "Some of this stock has already been sold, so the purchase can't be cancelled");
 
-    const updated = await this.prisma.forexPurchase.update({ where: { id }, data: { cancelledAt: new Date(), cancelReason: reason } });
-    await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "forex.purchase_cancelled", entityType: "ForexPurchase", entityId: id, after: { reason } });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await assertBooksOpen(tx, [toDateOnly(purchase.purchaseDate)], "a purchase from then can't be cancelled");
+      const row = await tx.forexPurchase.update({ where: { id }, data: { cancelledAt: new Date(), cancelReason: reason } });
+      await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "forex.purchase_cancelled", entityType: "ForexPurchase", entityId: id, after: { reason } }, tx);
+      return row;
+    });
     return purchaseRow(updated, await this.userNames([updated.createdById]));
   }
 

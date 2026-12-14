@@ -1,3 +1,4 @@
+import { istYmd } from "./invoice-reminders";
 import { z } from "zod";
 import { optionalText } from "./crm";
 import { MANUAL_PAYMENT_METHODS, PAYMENT_METHODS, type PaymentMethod } from "./payments";
@@ -67,7 +68,7 @@ export const LEDGER_KIND_DIRECTION: Record<LedgerKind, FinanceDirection> = {
 /** Cash, bank transfer, UPI, card or other. (Gateway money is recorded by the system, never typed in.) */
 export const FINANCE_METHODS = MANUAL_PAYMENT_METHODS;
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => istYmd();
 
 const requiredDate = z.iso.date("Enter a valid date").refine((d) => d <= today(), "The date can't be in the future");
 
@@ -78,6 +79,13 @@ export const financeEntryInputSchema = z
     entryDate: requiredDate,
     method: z.enum(MANUAL_PAYMENT_METHODS, "Choose how it was paid"),
     party: optionalText(120),
+    /** A supplier record, for supplier payments and refunds. The typed name is kept as well. */
+    supplierId: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((v) => v || null)
+      .pipe(uuid.nullable()),
     bookingId: z
       .string()
       .optional()
@@ -87,12 +95,31 @@ export const financeEntryInputSchema = z
     reference: optionalText(120),
     notes: optionalText(1000),
   })
-  .refine((v) => v.category !== "SUPPLIER_PAYMENT" || Boolean(v.party), { path: ["party"], message: "Enter the supplier's name" });
+  .refine((v) => v.category !== "SUPPLIER_PAYMENT" || Boolean(v.party) || Boolean(v.supplierId), { path: ["party"], message: "Enter the supplier's name" })
+  .refine((v) => !v.supplierId || FINANCE_BOOKING_CATEGORIES.includes(v.category), { path: ["supplierId"], message: "A supplier belongs only on supplier payments and refunds" });
 export type FinanceEntryInput = z.input<typeof financeEntryInputSchema>;
 export type FinanceEntryData = z.output<typeof financeEntryInputSchema>;
 
 export const financeReverseSchema = z.object({ reason: z.string().trim().min(3, "Say why this is being cancelled").max(300) });
 export type FinanceReverseData = z.output<typeof financeReverseSchema>;
+
+/**
+ * Month-end locking: the books are closed up to a date, and nothing dated on or before it can be recorded, changed or cancelled.
+ * Null reopens everything. Moving the date back, or removing it, needs an administrator and a reason.
+ */
+export const periodLockSchema = z.object({
+  lockedThrough: z.iso.date("Enter a valid date").nullable(),
+  reason: optionalText(300),
+});
+export type PeriodLockInput = z.input<typeof periodLockSchema>;
+export type PeriodLockData = z.output<typeof periodLockSchema>;
+
+export interface PeriodLockView {
+  /** `yyyy-mm-dd`, or null while nothing is closed. */
+  lockedThrough: string | null;
+  changedAt: string | null;
+  changedBy: string | null;
+}
 
 const optionalDate = z
   .string()
@@ -129,8 +156,8 @@ export const financeBookingsQuerySchema = z.object({
     .max(120)
     .optional()
     .transform((v) => v || undefined),
-  /** `owing`: customer still owes us · `supplier-due`: we still owe a supplier. */
-  show: z.enum(["all", "owing", "supplier-due"]).default("all"),
+  /** `owing`: customer still owes us · `supplier-due`: we still owe a supplier · `missing-cost`: a sold item has no cost. */
+  show: z.enum(["all", "owing", "supplier-due", "missing-cost"]).default("all"),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
 });
@@ -223,12 +250,39 @@ export interface FinanceBookingRow {
   cashMargin: number;
   /** Margin once everything is collected and paid: sell minus cost. */
   expectedMargin: number;
+  /** Something sold on this booking has no supplier cost entered, so its cost and margin are incomplete. */
+  missingCost: boolean;
 }
 
 export interface FinanceBookingsPage {
   rows: FinanceBookingRow[];
   totals: { sell: number; collected: number; receivable: number; cost: number; supplierPaid: number; supplierDue: number; cashMargin: number; expectedMargin: number };
   meta: { page: number; pageSize: number; total: number };
+}
+
+/** One record where two money figures disagree. */
+export interface ReconciliationIssue {
+  refNo: string;
+  /** Where to open it in the dashboard. */
+  path: string;
+  detail: string;
+}
+
+export interface ReconciliationCheck {
+  id: "wallet-balance" | "wallet-bookings" | "booking-totals" | "refunds" | "invoice-links" | "reversals" | "invoice-totals";
+  title: string;
+  /** `error`: money is wrong somewhere. `review`: may be intended, worth a look. */
+  severity: "error" | "review";
+  /** How many records disagree; `examples` holds the first few. */
+  count: number;
+  examples: ReconciliationIssue[];
+}
+
+export interface ReconciliationReport {
+  checkedAt: string;
+  /** No `error` check found anything. */
+  ok: boolean;
+  checks: ReconciliationCheck[];
 }
 
 export const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;

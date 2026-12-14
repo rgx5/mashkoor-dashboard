@@ -6,6 +6,8 @@ import { AppConfig } from "../../../core/config/app-config.service";
 /** The message a gateway posts to our webhook when a payment succeeds or fails. */
 export interface GatewayEvent {
   eventId: string;
+  /** What makes this event "the same" as another. Defaults to `eventId`; Razorpay payments use one key per payment, whichever way they reach us. */
+  dedupeKey?: string;
   type: "payment.captured" | "payment.failed";
   orderId: string;
   paymentId: string;
@@ -14,21 +16,13 @@ export interface GatewayEvent {
   method: string;
 }
 
-/** What the rest of the app needs from a payment gateway. A real adapter (Razorpay, PayU…) implements the same shape. */
-export interface PaymentGateway {
-  readonly name: "mock";
-  createOrder(input: { amount: number; reference: string }): Promise<{ orderId: string }>;
-  /** True only if `signature` proves the event came from the gateway. */
-  verify(event: GatewayEvent, signature: string): boolean;
-}
-
 /**
  * Stand-in gateway for development and demos — no money moves. It behaves like a real one: an order is created,
- * then a *signed* event is delivered to the webhook, and only that webhook credits the booking. Swapping in a real
- * gateway means replacing this class and the signature check, not the payment-link or booking code.
+ * then a *signed* event is delivered to the webhook, and only that webhook credits the booking. The real one
+ * (Razorpay, see razorpay.client.ts) feeds the same event into the same recording code.
  */
 @Injectable()
-export class MockPaymentGateway implements PaymentGateway {
+export class MockPaymentGateway {
   readonly name = "mock" as const;
 
   constructor(private readonly config: AppConfig) {}

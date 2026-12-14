@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { HttpStatus, Injectable } from "@nestjs/common";
 import {
   ERROR_CODES,
@@ -231,9 +232,10 @@ export class AuthService {
 
   private async startSession(user: User, portal: Portal, client: ClientInfo): Promise<IssuedSession> {
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date(), failedLogins: 0, lockedUntil: null } });
+    const sessionId = randomUUID();
     const [accessToken, refreshToken] = await Promise.all([
-      this.tokens.signAccessToken(user, portal),
-      this.tokens.issueRefreshToken(user.id, portal, client),
+      this.tokens.signAccessToken(user, portal, sessionId),
+      this.tokens.issueRefreshToken(user.id, portal, client, sessionId),
     ]);
     await this.audit.record({ actorId: user.id, portal, action: "auth.login", entityType: "User", entityId: user.id });
     return { accessToken, refreshToken, expiresIn: this.tokens.accessTtlSeconds, user: toSessionUser(user) };

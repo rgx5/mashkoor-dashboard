@@ -8,6 +8,7 @@ import { RequireFeatures } from "../../../core/features/require-features";
 import { ZodPipe } from "../../../core/http/zod.pipe";
 import { CheckAbility } from "../../../core/rbac/policies.guard";
 import { InvoicePdfService } from "../domain/invoice-pdf.service";
+import { InvoiceRemindersService } from "../domain/invoice-reminders.service";
 import { InvoicesService } from "../domain/invoices.service";
 
 const prefillQuery = z.object({ bookingId: z.uuid().optional(), quotationId: z.uuid().optional() });
@@ -20,6 +21,7 @@ export class AdminInvoicesController {
   constructor(
     private readonly invoices: InvoicesService,
     private readonly pdf: InvoicePdfService,
+    private readonly reminders: InvoiceRemindersService,
   ) {}
 
   @Get()
@@ -35,6 +37,13 @@ export class AdminInvoicesController {
     return this.invoices.prefill(actor, query);
   }
 
+  /** Who the seller is and what is held on the customer, for the GST section of the invoice editor. */
+  @Get("gst-context")
+  @CheckAbility("create", "Invoice")
+  gstContext(@CurrentUser() actor: RequestUser, @Query(new ZodPipe(z.object({ customerId: z.uuid() }))) query: { customerId: string }) {
+    return this.invoices.gstContext(actor, query.customerId);
+  }
+
   @Get(":id/pdf")
   @CheckAbility("read", "Invoice")
   async download(
@@ -46,6 +55,35 @@ export class AdminInvoicesController {
     const file = await this.pdf.render(actor, id, query.breakup);
     res.set({ "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${file.fileName}"` });
     return new StreamableFile(file.data);
+  }
+
+  /** What reminders this invoice has had and which comes next. */
+  @Get(":id/reminders")
+  @CheckAbility("read", "Invoice")
+  remindersInfo(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string) {
+    return this.reminders.info(actor, id);
+  }
+
+  /** Emails the customer a payment reminder right now (rate-limited per invoice). */
+  @Post(":id/remind")
+  @HttpCode(200)
+  @CheckAbility("update", "Invoice")
+  remind(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string) {
+    return this.reminders.sendNow(actor, id);
+  }
+
+  @Post(":id/reminders/pause")
+  @HttpCode(200)
+  @CheckAbility("update", "Invoice")
+  pauseReminders(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string) {
+    return this.reminders.pause(actor, id);
+  }
+
+  @Post(":id/reminders/resume")
+  @HttpCode(200)
+  @CheckAbility("update", "Invoice")
+  resumeReminders(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string) {
+    return this.reminders.resume(actor, id);
   }
 
   @Get(":id")

@@ -68,6 +68,8 @@ export interface AccessTokenClaims {
   role: Role;
   partnerId?: string | null;
   customerId?: string | null;
+  /** The sign-in this token belongs to. Ending the session stops the token at once. */
+  sid?: string;
 }
 
 /** Serialisable CASL rule, sent to the frontend so UI can hide actions. */

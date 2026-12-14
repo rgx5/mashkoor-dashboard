@@ -1,4 +1,4 @@
-import { LEDGER_KIND_LABELS, type LedgerRow } from "@mashkoor/shared";
+import { LEDGER_KIND_LABELS, type LedgerRow, istYmd, monthStartYmd } from "@mashkoor/shared";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { cn } from "@/core/ui/cn";
 import { DateInput } from "@/core/ui/form";
@@ -40,6 +40,6 @@ export const kindLabel = (row: Pick<LedgerRow, "kind">) => LEDGER_KIND_LABELS[ro
 
 /** The first of this month to today — the default window for every accounts screen. */
 export const defaultRange = () => {
-  const today = new Date().toISOString().slice(0, 10);
-  return { from: `${today.slice(0, 8)}01`, to: today };
+  const today = istYmd();
+  return { from: monthStartYmd(today), to: today };
 };

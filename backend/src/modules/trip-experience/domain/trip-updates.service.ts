@@ -33,7 +33,7 @@ export class TripUpdatesService {
   async list(actor: RequestUser, bookingId: string): Promise<TripUpdateRow[]> {
     await this.bookings.findAccessible(actor, bookingId, "read");
     const rows = await this.prisma.tripUpdate.findMany({ where: { bookingId }, include: { createdBy: { select: { name: true } } }, orderBy: { createdAt: "desc" }, take: 100 });
-    return rows.map((u) => ({ id: u.id, message: u.message, author: isStaff(actor) ? (u.createdBy?.name ?? "Staff") : "Mashkoor team", createdAt: toIso(u.createdAt)! }));
+    return rows.map((u) => ({ id: u.id, message: u.message, author: isStaff(actor) ? (u.createdBy?.name ?? "Staff") : "Our team", createdAt: toIso(u.createdAt)! }));
   }
 
   async post(actor: RequestUser, bookingId: string, input: TripUpdateData): Promise<TripUpdateRow> {

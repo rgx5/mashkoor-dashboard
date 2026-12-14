@@ -11,6 +11,16 @@ import { PrismaService } from "../../../core/prisma/prisma.service";
 import { SettingsService } from "../../../core/settings/settings.service";
 import { ActivitiesService } from "../../activities/domain/activities.service";
 
+/** Who a chat message belongs to once it has been matched. */
+export interface ChatPlacement {
+  customerId: string | null;
+  leadId: string | null;
+  enquiryId: string | null;
+  ownerId: string | null;
+  /** A new enquiry was opened for this number. */
+  created: boolean;
+}
+
 export interface IntakeResult {
   /** A repeat contact is added to the lead already being worked; anything new is a raw enquiry for the admin to assign. */
   kind: "lead" | "enquiry";
@@ -69,6 +79,37 @@ export class LeadIntakeService {
       await this.prisma.inboundEvent.update({ where: { id: event.id }, data: { status: "FAILED", error: error instanceof Error ? error.message.slice(0, 1000) : String(error) } });
       throw error;
     }
+  }
+
+  /**
+   * Places a person who has just written to us on a chat (WhatsApp) with whoever already deals with them. A saved customer with an open lead
+   * is linked to that lead; a saved customer without one is just linked (the team decides what it is); a number nobody knows becomes an
+   * Enquiry, or is added to the one already open for it, exactly as a website enquiry would be.
+   */
+  async fromChat(args: { phone: string; name: string | null; text: string; source: LeadSource; sourceDetail: string }): Promise<ChatPlacement> {
+    const customer = await this.prisma.customer.findFirst({ where: { deletedAt: null, OR: [{ phone: args.phone }, { altPhone: args.phone }] }, orderBy: { createdAt: "asc" } });
+    const openLead = await this.prisma.lead.findFirst({
+      where: { stage: { in: [...OPEN_LEAD_STAGES] }, OR: [{ phone: args.phone }, ...(customer ? [{ customerId: customer.id }] : [])] },
+      orderBy: { createdAt: "desc" },
+    });
+    if (openLead) return { customerId: openLead.customerId ?? customer?.id ?? null, leadId: openLead.id, enquiryId: null, ownerId: openLead.ownerId ?? customer?.ownerId ?? null, created: false };
+    if (customer) return { customerId: customer.id, leadId: null, enquiryId: null, ownerId: customer.ownerId, created: false };
+
+    const dedupeDays = await this.settings.get("leads.dedupeWindowDays");
+    const since = new Date(Date.now() - dedupeDays * 24 * 60 * 60 * 1000);
+    const openEnquiry = await this.prisma.enquiry.findFirst({ where: { phone: args.phone, createdAt: { gte: since } }, orderBy: { createdAt: "desc" } });
+    if (openEnquiry) return { customerId: null, leadId: null, enquiryId: openEnquiry.id, ownerId: openEnquiry.ownerId, created: false };
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const ownerId = await this.nextOwner(tx);
+      const row = await tx.enquiry.create({
+        data: { refNo: await this.sequences.next("enquiry", tx), contactName: args.name ?? args.phone, phone: args.phone, source: args.source, sourceDetail: args.sourceDetail, message: args.text.slice(0, 2000), ownerId, assignedAt: ownerId ? new Date() : null },
+      });
+      await this.audit.record({ action: "enquiry.intake", entityType: "Enquiry", entityId: row.id, after: { source: args.source, sourceDetail: args.sourceDetail } }, tx);
+      return row;
+    });
+    await this.notifyOwner(created.ownerId, created.refNo, args.name ?? args.phone, "new", args.sourceDetail);
+    return { customerId: null, leadId: null, enquiryId: created.id, ownerId: created.ownerId, created: true };
   }
 
   /** Re-runs a stored website enquiry (one that failed, or was never finished) and records the outcome on the same event. */
@@ -185,7 +226,7 @@ export class LeadIntakeService {
     return next.id;
   }
 
-  private async notifyOwner(ownerId: string | null, refNo: string, contactName: string, kind: "new" | "repeat") {
+  private async notifyOwner(ownerId: string | null, refNo: string, contactName: string, kind: "new" | "repeat", via = "website") {
     try {
       const recipients = ownerId
         ? await this.prisma.user.findMany({ where: { id: ownerId, status: "ACTIVE" }, select: { email: true } })
@@ -194,7 +235,7 @@ export class LeadIntakeService {
         await this.mail.send({
           to: r.email,
           subject: kind === "new" ? `New enquiry ${refNo} — ${contactName}` : `${contactName} enquired again (${refNo})`,
-          text: kind === "new" ? `A new website enquiry has arrived${ownerId ? " and is assigned to you" : " and is waiting to be assigned"}.` : "This contact submitted another enquiry. The lead is marked hot for follow-up.",
+          text: kind === "new" ? `A new enquiry has arrived (${via})${ownerId ? " and is assigned to you" : " and is waiting to be assigned"}.` : "This contact submitted another enquiry. The lead is marked hot for follow-up.",
         });
       }
     } catch (error) {

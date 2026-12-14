@@ -1,5 +1,5 @@
 import { Injectable, Logger } from "@nestjs/common";
-import { type PublicDepartureBooking, type PublicDepartureBookingResult } from "@mashkoor/shared";
+import { type PublicDepartureBooking, type PublicDepartureBookingResult, calendarDate } from "@mashkoor/shared";
 import { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { AuditService } from "../../../core/audit/audit.service";
@@ -58,7 +58,7 @@ export class PublicBookingService {
     if (!pkg) throw AppError.notFound("Package");
     const departure = await this.prisma.packageDeparture.findUnique({ where: { id: input.departureId } });
     if (!departure || departure.packageId !== pkg.id || !departure.active) throw AppError.notFound("Departure");
-    if (departure.departureDate < new Date()) throw AppError.conflict("This departure has already left");
+    if (departure.departureDate < calendarDate()) throw AppError.conflict("This departure has already left");
 
     const amountPerHead = departure.depositPerHead ?? departure.pricePerHead;
     const amountDue = amountPerHead * input.travelerCount;

@@ -1,4 +1,4 @@
-import type { BookingDetail, BookingInput, BookingItemInput, BookingListQuery, BookingRow, BookingStatusChange, BookingUpdateData, Paginated } from "@mashkoor/shared";
+import type { BookingDetail, BookingInput, BookingItemInput, BookingItemUpdateData, BookingListQuery, BookingRow, BookingStatusChange, BookingUpdateData, Paginated } from "@mashkoor/shared";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api/client";
 import { sessionStore } from "@/core/auth/session-store";
@@ -34,5 +34,6 @@ function useInvalidating<TArgs, TResult>(fn: (args: TArgs) => Promise<TResult>) 
 export const useCreateBooking = () => useInvalidating((input: BookingInput) => admin.post<BookingDetail>("/bookings", input));
 export const useUpdateBooking = () => useInvalidating(({ id, input }: { id: string; input: BookingUpdateData }) => admin.patch<BookingDetail>(`/bookings/${id}`, input));
 export const useAddBookingItem = () => useInvalidating(({ id, input }: { id: string; input: BookingItemInput }) => admin.post<BookingDetail>(`/bookings/${id}/items`, input));
+export const useUpdateBookingItem = () => useInvalidating(({ id, itemId, input }: { id: string; itemId: string; input: BookingItemUpdateData }) => admin.patch<BookingDetail>(`/bookings/${id}/items/${itemId}`, input));
 export const useRemoveBookingItem = () => useInvalidating(({ id, itemId }: { id: string; itemId: string }) => admin.delete<BookingDetail>(`/bookings/${id}/items/${itemId}`));
 export const useChangeBookingStatus = () => useInvalidating(({ id, input }: { id: string; input: BookingStatusChange }) => admin.post<BookingDetail>(`/bookings/${id}/status`, input));

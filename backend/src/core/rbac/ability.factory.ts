@@ -27,11 +27,13 @@ import type {
   RatePeriod,
   RoomType,
   Setting,
+  Supplier,
   Task,
   TransportOption,
   Testimonial,
   Traveler,
   User,
+  VisaCase,
 } from "@prisma/client";
 import type { RequestUser } from "../auth/request-user";
 import { featuresUsedBy, gateRules, type GateRule } from "./feature-gate";
@@ -56,7 +58,11 @@ export type Action =
   /** Record and verify payments and issue payment links on a booking. */
   | "collect"
   /** Move money in a partner wallet (top-up, adjustment). */
-  | "funds";
+  | "funds"
+  /** Send money back to a customer through the payment gateway. Narrower than "collect": Super Admin and Accounts only. */
+  | "refund"
+  /** Issue and cancel credit notes against an invoice. Super Admin and Accounts only. */
+  | "credit";
 
 export type AppSubjects =
   | "all"
@@ -90,7 +96,13 @@ export type AppSubjects =
       FinanceEntry: FinanceEntry;
       TransportOption: TransportOption;
       ForexTransaction: ForexTransaction;
-    }>;
+      Supplier: Supplier;
+      VisaCase: VisaCase;
+    }>
+  /** Payment gateway keys, automations and other install-level controls. Super Admin only. */
+  | "System"
+  /** What the automations did. Super Admin only. */
+  | "AutomationLog";
 
 export type AppAbility = PureAbility<[Action, AppSubjects], PrismaQuery>;
 
@@ -154,6 +166,10 @@ export class AbilityFactory {
         can("manage", "Enquiry");
         can("read", "Invoice");
         can("manage", "Booking");
+        // "manage" covers every action in CASL, so online refunds are taken back out: they are for Super Admin and Accounts.
+        cannot("refund", "Booking");
+        can("manage", "Supplier");
+        can("manage", "VisaCase");
         // M08–M09: partner directory, KYC review and wallet administration.
         can("manage", "Partner");
         // M10 + M12: itineraries and the email log.
@@ -196,6 +212,8 @@ export class AbilityFactory {
         // Own itineraries; shared templates have no owner.
         can(["read", "create", "update", "delete"], "Itinerary", { ownerId: user.id });
         can("read", "Itinerary", { ownerId: null });
+        // Can see how a traveller's visa is coming along, and start one; visa docs own the case after that.
+        can(["read", "create"], "VisaCase");
         break;
 
       case "ACCOUNTS":
@@ -208,12 +226,14 @@ export class AbilityFactory {
         can("create", "Task");
         can("read", "Booking");
         can("collect", "Booking");
+        can("refund", "Booking");
         can("read", "Partner");
         can("funds", "Partner");
         can("manage", "Currency");
         // Leads handed over for payment, and the invoices raised for them.
         can("read", "Lead", { accountantId: user.id });
-        can(["read", "create", "update"], "Invoice");
+        can(["read", "create", "update", "credit"], "Invoice");
+        can(["read", "create", "update"], "Supplier");
         // The accounts section: every rupee in and out, supplier payments and expenses. Entries are cancelled, never edited.
         can(["read", "create", "update"], "FinanceEntry");
         // The forex desk: sells currency to customers, buys stock from dealers, sets the rates.
@@ -232,6 +252,8 @@ export class AbilityFactory {
         can("create", "Task");
         can("read", "Booking");
         can(["attach", "notify"], "Booking");
+        can(["read", "create", "update"], "VisaCase");
+        can("read", "Supplier");
         can("read", "Itinerary");
         break;
 
@@ -247,6 +269,7 @@ export class AbilityFactory {
         can(["read", "create", "update"], "Contact");
         can("read", "Booking");
         can("notify", "Booking");
+        can("read", "VisaCase");
         can("read", "Itinerary");
         break;
 

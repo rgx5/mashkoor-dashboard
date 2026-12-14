@@ -1,3 +1,5 @@
+import { CSV_BOM, csvRow } from "@mashkoor/shared";
+
 /** Minimal RFC-4180 CSV parser: quoted fields, escaped quotes, commas/newlines inside quotes, CRLF, a UTF-8 BOM. */
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -38,14 +40,13 @@ export function parseCsv(text: string): string[][] {
 export function csvToObjects(text: string): Record<string, string>[] {
   const [header, ...body] = parseCsv(text);
   if (!header) return [];
-  return body.map((cells) => Object.fromEntries(header.map((h, i) => [h.trim(), (cells[i] ?? "").trim()])));
+  // A file downloaded from here and uploaded again carries the quote that keeps `+91…` from being read as a formula.
+  return body.map((cells) => Object.fromEntries(header.map((h, i) => [h.trim(), (cells[i] ?? "").trim().replace(/^'(?=[=+\-@])/, "")])));
 }
 
-const escapeCell = (value: string) => (/[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
-
-/** Triggers a browser download of `rows` as a UTF-8 CSV that Excel opens correctly. */
-export function downloadCsv(filename: string, rows: string[][]) {
-  const blob = new Blob(["﻿" + rows.map((r) => r.map(escapeCell).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" });
+/** Triggers a browser download of `rows` as a UTF-8 CSV that Excel opens correctly, with formulas neutralised. */
+export function downloadCsv(filename: string, rows: (string | number)[][]) {
+  const blob = new Blob([CSV_BOM + rows.map(csvRow).join("\r\n")], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

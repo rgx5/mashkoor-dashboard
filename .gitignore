@@ -15,3 +15,6 @@ backend/storage
 .scratch/crop_top.png
 .scratch/final_page_0.png
 .scratch/final_page_1.png
+.scratch/final_page_2.png
+mashkoor-db.dump
+mashkoor-uploads.tar.gz

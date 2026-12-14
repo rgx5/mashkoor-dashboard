@@ -224,7 +224,7 @@ export const quoteInventorySearchQuerySchema = inventorySearchQuerySchema.omit({
 });
 export type QuoteInventorySearchQuery = z.input<typeof quoteInventorySearchQuerySchema>;
 
-/** B2B search across both kinds of inventory — the agency's price, never Mashkoor's cost. */
+/** B2B search across both kinds of inventory — the agency's price, never the company's cost. */
 export interface B2BInventorySearchQuery {
   kind: "HOTEL" | "FLIGHT";
   productType: ProductType;
