@@ -1,4 +1,4 @@
-import { RAZORPAY_KEY_ID_PATTERN, type GatewayTestResult } from "@mashkoor/shared";
+import { CASHFREE_MODES, type GatewayTestResult } from "@mashkoor/shared";
 import { CheckCircle2, Copy, Plug, Save, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -10,18 +10,18 @@ import { Badge, Card, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { useGatewaySettings, useSaveGateway, useTestGateway } from "../api";
 
-const ACTIVE_LABEL = { razorpay: "Razorpay", mock: "the test gateway (no real money)" } as const;
+const ACTIVE_LABEL = { cashfree: "Cashfree", mock: "the test gateway (no real money)" } as const;
 
-/** Connect Razorpay: keys are stored encrypted on the server, and "Test connection" proves they work before a customer tries. */
+/** Connect Cashfree: keys are stored encrypted on the server, and "Test connection" proves they work before a customer tries. */
 export function GatewayPage() {
   const { data, isLoading } = useGatewaySettings();
   const save = useSaveGateway();
   const test = useTestGateway();
-  const [form, setForm] = useState({ keyId: "", keySecret: "", webhookSecret: "", enabled: true });
+  const [form, setForm] = useState<{ appId: string; secretKey: string; mode: (typeof CASHFREE_MODES)[number]; enabled: boolean }>({ appId: "", secretKey: "", mode: "sandbox", enabled: true });
   const [result, setResult] = useState<GatewayTestResult | null>(null);
 
   useEffect(() => {
-    if (data) setForm({ keyId: data.razorpay.keyId ?? "", keySecret: "", webhookSecret: "", enabled: data.razorpay.keyId ? data.razorpay.enabled : true });
+    if (data) setForm({ appId: data.cashfree.appId ?? "", secretKey: "", mode: data.cashfree.mode ?? "sandbox", enabled: data.cashfree.appId ? data.cashfree.enabled : true });
   }, [data]);
 
   if (isLoading || !data)
@@ -31,19 +31,19 @@ export function GatewayPage() {
       </div>
     );
 
-  const rz = data.razorpay;
+  const cf = data.cashfree;
   const set = (changes: Partial<typeof form>) => setForm((f) => ({ ...f, ...changes }));
-  const keyIdOk = RAZORPAY_KEY_ID_PATTERN.test(form.keyId);
-  const needsSecret = !rz.hasKeySecret || form.keyId !== rz.keyId;
-  const canSave = keyIdOk && (!needsSecret || form.keySecret.trim().length >= 10);
+  const appIdOk = /^[A-Za-z0-9_]{6,60}$/.test(form.appId);
+  const needsSecret = !cf.hasSecretKey || form.appId !== cf.appId;
+  const canSave = appIdOk && (!needsSecret || form.secretKey.trim().length >= 10);
   const isLocal = /localhost|127\.0\.0\.1/.test(data.webhookUrl);
 
   const submit = async () => {
     try {
       await save.mutateAsync(form);
       setResult(null);
-      set({ keySecret: "", webhookSecret: "" });
-      toast.success("Razorpay settings saved. Now test the connection.");
+      set({ secretKey: "" });
+      toast.success("Cashfree settings saved. Now test the connection.");
     } catch (e) {
       toast.error(errorMessage(e));
     }
@@ -57,24 +57,24 @@ export function GatewayPage() {
     }
   };
 
-  const status = !rz.keyId ? { tone: "neutral" as const, label: "Not connected" } : !rz.enabled ? { tone: "amber" as const, label: "Switched off" } : { tone: rz.mode === "live" ? ("green" as const) : ("plum" as const), label: `Connected · ${rz.mode} mode` };
+  const status = !cf.appId ? { tone: "neutral" as const, label: "Not connected" } : !cf.enabled ? { tone: "amber" as const, label: "Switched off" } : { tone: cf.mode === "production" ? ("green" as const) : ("plum" as const), label: `Connected · ${cf.mode === "production" ? "live" : "test"} mode` };
 
   return (
     <>
-      <PageHeader title="Payment gateway" description="Let customers pay by UPI, card or net banking from a payment link. The money goes straight to your Razorpay account." />
+      <PageHeader title="Payment gateway" description="Let customers pay by UPI, card or net banking from a payment link. The money goes straight to your Cashfree account." />
       <div className="space-y-4">
         <Card className="flex flex-wrap items-center gap-3 p-5">
           <Plug className="h-5 w-5 text-plum-600" aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-              Razorpay <Badge tone={status.tone}>{status.label}</Badge>
+              Cashfree <Badge tone={status.tone}>{status.label}</Badge>
             </p>
             <p className="text-xs text-ink-500">
               Customers currently pay through {data.active ? ACTIVE_LABEL[data.active] : "nothing — payments are recorded by hand"}.
-              {rz.verifiedAt ? ` Keys verified ${formatDateTime(rz.verifiedAt)}.` : rz.keyId ? " Keys not tested yet." : ""}
+              {cf.verifiedAt ? ` Keys verified ${formatDateTime(cf.verifiedAt)}.` : cf.appId ? " Keys not tested yet." : ""}
             </p>
           </div>
-          <Button variant="secondary" size="sm" onClick={() => void runTest()} loading={test.isPending} disabled={!rz.keyId}>
+          <Button variant="secondary" size="sm" onClick={() => void runTest()} loading={test.isPending} disabled={!cf.appId}>
             <CheckCircle2 className="h-4 w-4" aria-hidden /> Test connection
           </Button>
         </Card>
@@ -85,7 +85,7 @@ export function GatewayPage() {
           </p>
         )}
 
-        {rz.source === "env" && (
+        {cf.source === "env" && (
           <p className="flex gap-2 rounded-lg bg-gold-50 px-4 py-3 text-sm text-gold-700">
             <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> These keys come from the server's settings file. Saving here replaces them.
           </p>
@@ -93,28 +93,27 @@ export function GatewayPage() {
 
         <Card className="grid gap-4 p-5 sm:grid-cols-2">
           <div className="sm:col-span-2">
-            <h2 className="text-base font-semibold">Your Razorpay keys</h2>
-            <p className="text-xs text-ink-500">Razorpay Dashboard → Account &amp; Settings → API keys. Use <strong>test</strong> keys first; switch to live keys when you're ready. Secrets are stored encrypted and never shown again.</p>
+            <h2 className="text-base font-semibold">Your Cashfree keys</h2>
+            <p className="text-xs text-ink-500">Cashfree Merchant Dashboard → Developers → API Keys. Use <strong>test</strong> keys with Test mode first; switch to live keys and Live mode when you're ready. The secret key is stored encrypted and never shown again.</p>
           </div>
-          <TextField label="Key ID" placeholder="rzp_test_…" value={form.keyId} onChange={(e) => set({ keyId: e.target.value.trim() })} error={form.keyId && !keyIdOk ? "It starts with rzp_test_ or rzp_live_" : undefined} />
+          <TextField label="App ID" placeholder="TEST10…" value={form.appId} onChange={(e) => set({ appId: e.target.value.trim() })} error={form.appId && !appIdOk ? "Copy the App ID exactly as Cashfree shows it" : undefined} />
           <TextField
-            label="Key secret"
+            label="Secret key"
             type="password"
             autoComplete="off"
             placeholder={needsSecret ? "" : "Saved — leave blank to keep"}
             hint={needsSecret ? "Required" : undefined}
-            value={form.keySecret}
-            onChange={(e) => set({ keySecret: e.target.value })}
+            value={form.secretKey}
+            onChange={(e) => set({ secretKey: e.target.value })}
           />
-          <TextField
-            label="Webhook secret"
-            type="password"
-            autoComplete="off"
-            placeholder={rz.hasWebhookSecret && form.keyId === rz.keyId ? "Saved — leave blank to keep" : ""}
-            hint="The secret you set on the webhook below"
-            value={form.webhookSecret}
-            onChange={(e) => set({ webhookSecret: e.target.value })}
-          />
+          <label className="block text-sm">
+            <span className="mb-1 block font-medium">Mode</span>
+            <select className="h-10 w-full rounded-lg border border-line bg-white px-3 text-sm" value={form.mode} onChange={(e) => set({ mode: e.target.value as typeof form.mode })}>
+              <option value="sandbox">Test (sandbox keys)</option>
+              <option value="production">Live (production keys)</option>
+            </select>
+            <span className="mt-1 block text-xs text-ink-500">Test keys only work in Test mode, live keys only in Live mode.</span>
+          </label>
           <label className="flex items-center gap-2 self-end pb-2 text-sm">
             <input type="checkbox" className="h-4 w-4 accent-plum-600" checked={form.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
             Accept online payments
@@ -128,11 +127,11 @@ export function GatewayPage() {
 
         <Card className="p-5">
           <h2 className="text-base font-semibold">Set up the webhook</h2>
-          <p className="mb-3 text-xs text-ink-500">A webhook is how Razorpay tells us a payment succeeded, so the booking is marked paid within seconds.</p>
+          <p className="mb-3 text-xs text-ink-500">A webhook is how Cashfree tells us a payment succeeded, so the booking is marked paid within seconds. It is checked with your secret key, so there is nothing else to copy.</p>
           <ol className="list-decimal space-y-2 pl-5 text-sm text-ink-700">
-            <li>In Razorpay go to <strong>Account &amp; Settings → Webhooks → Add new webhook</strong>.</li>
+            <li>In Cashfree go to <strong>Developers → Webhooks → Add webhook endpoint</strong> (in Test or Live mode to match the keys above).</li>
             <li>
-              Paste this as the webhook URL:
+              Paste this as the endpoint URL (it must be an https address):
               <span className="mt-1 flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 font-mono text-xs break-all">
                 <span className="min-w-0 flex-1">{data.webhookUrl}</span>
                 <button
@@ -145,17 +144,16 @@ export function GatewayPage() {
                 </button>
               </span>
             </li>
-            <li>Choose a secret (any long random text), enter it there, and paste the same secret above as the <strong>Webhook secret</strong>.</li>
             <li>
-              Tick the events <code>payment.captured</code> and <code>payment.failed</code>.
+              Choose webhook version <code>2023-08-01</code> and tick <strong>Payment Success</strong>, <strong>Payment Failed</strong> and <strong>Refund Status</strong>.
             </li>
             <li>
-              Under <strong>Settings → Payment capture</strong> make sure payments are captured <strong>automatically</strong>.
+              Under <strong>Developers → Whitelisted domains</strong>, add the address customers open payment links on, or Cashfree's payment window won't open.
             </li>
           </ol>
           {isLocal && (
             <p className="mt-3 flex gap-2 rounded-lg bg-gold-50 px-3 py-2 text-xs text-gold-700">
-              <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> This address only works on this computer, so Razorpay can't reach it. Payments are still recorded when the customer returns to the payment page, and by a regular check with Razorpay; the webhook adds instant confirmation once the app is online.
+              <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> This address only works on this computer, so Cashfree can't reach it. Payments are still recorded when the customer returns to the payment page, and by a regular check with Cashfree; the webhook adds instant confirmation once the app is online.
             </p>
           )}
         </Card>

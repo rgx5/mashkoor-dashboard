@@ -6,7 +6,7 @@ import { AppConfig } from "../../../core/config/app-config.service";
 /** The message a gateway posts to our webhook when a payment succeeds or fails. */
 export interface GatewayEvent {
   eventId: string;
-  /** What makes this event "the same" as another. Defaults to `eventId`; Razorpay payments use one key per payment, whichever way they reach us. */
+  /** What makes this event "the same" as another. Defaults to `eventId`; Cashfree payments use one key per payment, whichever way they reach us. */
   dedupeKey?: string;
   type: "payment.captured" | "payment.failed";
   orderId: string;
@@ -19,7 +19,7 @@ export interface GatewayEvent {
 /**
  * Stand-in gateway for development and demos — no money moves. It behaves like a real one: an order is created,
  * then a *signed* event is delivered to the webhook, and only that webhook credits the booking. The real one
- * (Razorpay, see razorpay.client.ts) feeds the same event into the same recording code.
+ * (Cashfree, see cashfree.client.ts) feeds the same event into the same recording code.
  */
 @Injectable()
 export class MockPaymentGateway {

@@ -42,7 +42,7 @@ const toRow = (p: PaymentWithRefs, users: Map<string, UserRef>, refundableAmount
 
 /**
  * M11 · Payments — the ledger of money in and out of each booking: what staff record by hand (cash, bank transfer, UPI, card),
- * and what the gateway records by itself. Charging cards and sending refunds back through Razorpay live in PaymentLinksService
+ * and what the gateway records by itself. Charging cards and sending refunds back through Cashfree live in PaymentLinksService
  * and RefundsService; this service only keeps the books.
  */
 @Injectable()
@@ -139,7 +139,7 @@ export class PaymentsService {
   async verify(actor: RequestUser, id: string): Promise<PaymentRow> {
     const payment = await this.findAccessible(actor, id, "collect");
     if (payment.status !== "PENDING") throw AppError.conflict("This payment has already been actioned");
-    if (payment.method === "GATEWAY") throw AppError.conflict("This one is handled by the payment gateway: it is confirmed automatically when Razorpay completes it.");
+    if (payment.method === "GATEWAY") throw AppError.conflict("This one is handled by the payment gateway: it is confirmed automatically when Cashfree completes it.");
     const updated = await this.action(id, { status: "VERIFIED", verifiedById: actor.id, verifiedAt: new Date() });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "payment.verified", entityType: "Payment", entityId: id });
     await this.sendReceipt(id);

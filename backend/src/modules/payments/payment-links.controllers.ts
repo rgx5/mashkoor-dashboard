@@ -68,7 +68,7 @@ export class PublicPayController {
     return this.links.startCheckout(token);
   }
 
-  /** Razorpay only: Checkout reported success. The server re-checks the payment with Razorpay before recording it. */
+  /** Cashfree only: Checkout finished. The server asks Cashfree what happened before recording anything. */
   @Post(":token/confirm")
   @HttpCode(200)
   confirm(@Param("token") token: string, @Body(new ZodPipe(confirmCheckoutSchema)) body: ConfirmCheckoutInput) {
@@ -101,13 +101,13 @@ export class PaymentWebhookController {
   constructor(private readonly links: PaymentLinksService) {}
 
   /**
-   * Razorpay signs the exact bytes it sends, so this route reads the raw body (enabled in main.ts) instead of a parsed one.
+   * Cashfree signs the timestamp plus the exact bytes it sends, so this route reads the raw body (enabled in main.ts) instead of a parsed one.
    * Declared before `:provider` so it wins the match.
    */
-  @Post("razorpay")
+  @Post("cashfree")
   @HttpCode(200)
-  razorpay(@Req() req: RawBodyRequest<Request>, @Headers("x-razorpay-signature") signature: string | undefined, @Headers("x-razorpay-event-id") eventId: string | undefined) {
-    return this.links.handleRazorpayWebhook(req.rawBody, signature, eventId);
+  cashfree(@Req() req: RawBodyRequest<Request>, @Headers("x-webhook-signature") signature: string | undefined, @Headers("x-webhook-timestamp") timestamp: string | undefined) {
+    return this.links.handleCashfreeWebhook(req.rawBody, signature, timestamp);
   }
 
   @Post(":provider")

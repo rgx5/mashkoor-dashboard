@@ -1,8 +1,12 @@
 import { Prisma } from "@prisma/client";
-import { refundEventFromRefund, RazorpayClient } from "../gateway/razorpay.client";
+import { CashfreeClient, refundEventFromRefund, refundIdFor } from "../gateway/cashfree.client";
 import { RefundsService } from "./refunds.service";
 
-const PAY = "pay_TESTPAYMENT01";
+const PAY = "5114910000001";
+const ORDER = "mk_11111111-2222-3333-4444-555555555555";
+/** The id of a refund row we started; real ones are uuids, which is what lets a refund be matched back to its row. */
+const ROW = "aaaaaaaa-bbbb-4ccc-8ddd-000000000001";
+const uuid = (n: number) => `aaaaaaaa-bbbb-4ccc-8ddd-${String(n).padStart(12, "0")}`;
 const accounts = { id: "u-acc", role: "ACCOUNTS", portal: "admin" } as never;
 const superAdmin = { id: "u-sa", role: "SUPER_ADMIN", portal: "admin" } as never;
 const salesAgent = { id: "u-sales", role: "SALES_AGENT", portal: "admin" } as never;
@@ -14,23 +18,22 @@ type Row = Record<string, any>; // eslint-disable-line @typescript-eslint/no-exp
 
 interface Options {
   connected?: boolean;
-  /** How Razorpay answers the refund request. */
-  reply?: { status: "pending" | "processed" | "failed" } | { error: number } | "network";
+  /** How Cashfree answers the refund request. */
+  reply?: { status: "PENDING" | "SUCCESS" | "CANCELLED" } | { error: number } | "network";
   originalAmount?: number;
   customerEmail?: string | null;
 }
 
-/** The real service, against an in-memory payments table and a fake Razorpay. */
+/** The real service, against an in-memory payments table and a fake Cashfree. */
 function build(options: Options = {}) {
   const booking = { id: "booking-1", refNo: "TVB-26-000001", customer: { fullName: "Asha Patil", email: options.customerEmail === undefined ? "asha@example.com" : options.customerEmail } };
   const world = {
     payments: [
-      { id: "orig-1", receiptNo: "TVR-26-000001", bookingId: "booking-1", direction: "COLLECTION", method: "GATEWAY", amount: options.originalAmount ?? 25_000, status: "VERIFIED", gatewayRef: PAY, refundOfId: null, notes: null, reference: null, createdAt: new Date(Date.now() - 3600_000) },
+      { id: "orig-1", receiptNo: "TVR-26-000001", bookingId: "booking-1", direction: "COLLECTION", method: "GATEWAY", amount: options.originalAmount ?? 25_000, status: "VERIFIED", gatewayRef: PAY, paymentLinkId: "link-1", refundOfId: null, notes: null, reference: null, createdAt: new Date(Date.now() - 3600_000) },
     ] as Row[],
     inbound: new Map<string, Row>(),
     refundCalls: [] as Record<string, any>[], // eslint-disable-line @typescript-eslint/no-explicit-any
-    razorpayRefunds: new Map<string, Row>(),
-    paymentRefunds: [] as Row[],
+    cashfreeRefunds: new Map<string, Row>(),
     customerMails: [] as Row[],
     staffMails: [] as string[][],
     audits: [] as string[],
@@ -49,8 +52,16 @@ function build(options: Options = {}) {
       }
       return row[key] === value;
     });
-  const withIncludes = (row: Row | undefined, include?: Row) =>
-    row ? { ...row, ...(include?.booking ? { booking } : {}), ...(include?.refundOf ? { refundOf: world.payments.find((p) => p.id === row.refundOfId) ?? null } : {}) } : null;
+  const withIncludes = (row: Row | undefined, include?: Row): Row | null => {
+    if (!row) return null;
+    const link = row.paymentLinkId ? { gatewayOrderId: ORDER } : null;
+    return {
+      ...row,
+      ...(include?.booking ? { booking } : {}),
+      ...(include?.paymentLink ? { paymentLink: link } : {}),
+      ...(include?.refundOf ? { refundOf: withIncludes(world.payments.find((p) => p.id === row.refundOfId), include.refundOf.include) } : {}),
+    };
+  };
 
   const duplicate = () => new Prisma.PrismaClientKnownRequestError("Unique constraint", { code: "P2002", clientVersion: "test" });
   let chain: Promise<unknown> = Promise.resolve();
@@ -62,7 +73,7 @@ function build(options: Options = {}) {
       findMany: async ({ where, include, take }: Row) => world.payments.filter((p) => match(p, where)).slice(0, take ?? 1000).map((p) => withIncludes(p, include)),
       aggregate: async ({ where }: Row) => ({ _sum: { amount: world.payments.filter((p) => match(p, where)).reduce((s, p) => s + p.amount, 0) || null } }),
       create: async ({ data }: Row) => {
-        const row = { id: `row-${++world.created}`, createdAt: new Date(), verifiedAt: null, gatewayRef: null, refundOfId: null, notes: null, reference: null, recordedById: null, ...data };
+        const row = { id: uuid(++world.created + 100), createdAt: new Date(), verifiedAt: null, gatewayRef: null, refundOfId: null, notes: null, reference: null, recordedById: null, ...data };
         world.payments.push(row);
         return { ...row };
       },
@@ -92,21 +103,20 @@ function build(options: Options = {}) {
   };
 
   const fetcher = (async (url: string, init: RequestInit) => {
-    const path = url.replace("https://api.razorpay.com/v1", "");
-    if (init.method === "POST" && /^\/payments\/pay_\w+\/refund$/.test(path)) {
+    const path = url.replace("https://sandbox.cashfree.com/pg", "");
+    if (init.method === "POST" && /^\/orders\/[\w-]+\/refunds$/.test(path)) {
       const body = JSON.parse(String(init.body)) as Row;
       world.refundCalls.push({ path, ...body });
-      const reply = options.reply ?? { status: "pending" as const };
+      const reply = options.reply ?? { status: "PENDING" as const };
       if (reply === "network") throw new TypeError("fetch failed");
-      if ("error" in reply) return respond(reply.error, { error: { description: reply.error < 500 ? "The refund amount is more than the payment" : "Server trouble" } });
-      return respond(200, { id: "rfnd_CREATED00001", payment_id: PAY, amount: body.amount, status: reply.status, notes: body.notes });
+      if ("error" in reply) return respond(reply.error, { message: reply.error < 500 ? "The refund amount is more than the payment" : "Server trouble" });
+      return respond(200, { cf_refund_id: "cfr_CREATED1", refund_id: body.refund_id, order_id: ORDER, cf_payment_id: PAY, refund_amount: body.refund_amount, refund_status: reply.status });
     }
-    const one = path.match(/^\/refunds\/(rfnd_\w+)$/);
-    if (one) return world.razorpayRefunds.has(one[1]!) ? respond(200, world.razorpayRefunds.get(one[1]!)) : respond(404, { error: { description: "not found" } });
-    if (/^\/payments\/pay_\w+\/refunds$/.test(path)) return respond(200, { items: world.paymentRefunds });
-    return respond(404, { error: { description: "unexpected " + path } });
+    const one = path.match(/^\/orders\/[\w-]+\/refunds\/(\w+)$/);
+    if (one) return world.cashfreeRefunds.has(one[1]!) ? respond(200, world.cashfreeRefunds.get(one[1]!)) : respond(404, { message: "refund not found" });
+    return respond(404, { message: "unexpected " + path });
   }) as unknown as typeof fetch;
-  const client = new RazorpayClient({ keyId: "rzp_test_AbCdEf123456", keySecret: "secret-for-tests-only" }, fetcher);
+  const client = new CashfreeClient({ appId: "TEST10000app", secretKey: "secret-for-tests-only", mode: "sandbox" }, fetcher);
 
   const service = new RefundsService(
     prisma as never,
@@ -115,31 +125,33 @@ function build(options: Options = {}) {
     { record: async (entry: { action: string }) => void world.audits.push(entry.action) } as never,
     { get: () => "http://app.test" } as never,
     { send: async (message: Row) => void world.customerMails.push(message), sendToStaff: async (roles: string[]) => void world.staffMails.push(roles) } as never,
-    { razorpay: async () => (options.connected === false ? null : { client, enabled: true, source: "settings", verifiedAt: null }) } as never,
+    { cashfree: async () => (options.connected === false ? null : { client, enabled: true, source: "settings", verifiedAt: null }) } as never,
   );
 
   const refundRows = () => world.payments.filter((p) => p.direction === "REFUND");
   const pendingRefund = (overrides: Row = {}): Row => {
-    const row: Row = { id: "refund-row", receiptNo: "TVR-26-000009", bookingId: "booking-1", direction: "REFUND", method: "GATEWAY", amount: 10_000, status: "PENDING", gatewayRef: "rfnd_PENDING00001", refundOfId: "orig-1", notes: "Refund: test", reference: null, createdAt: new Date(Date.now() - 10 * 60_000), ...overrides };
+    const row: Row = { id: ROW, receiptNo: "TVR-26-000009", bookingId: "booking-1", direction: "REFUND", method: "GATEWAY", amount: 10_000, status: "PENDING", gatewayRef: "cfr_PENDING1", refundOfId: "orig-1", notes: "Refund: test", reference: null, createdAt: new Date(Date.now() - 10 * 60_000), ...overrides };
     world.payments.push(row);
     return row;
   };
-  const event = (type: "processed" | "failed", overrides: Row = {}) => refundEventFromRefund({ id: "rfnd_PENDING00001", payment_id: PAY, amount: 1_000_000, status: type, notes: { paymentRowId: "refund-row" }, ...overrides }, type);
+  const event = (type: "processed" | "failed", overrides: Row = {}) =>
+    refundEventFromRefund({ cf_refund_id: "cfr_PENDING1", refund_id: refundIdFor(ROW), order_id: ORDER, cf_payment_id: PAY, refund_amount: 10_000, refund_status: type === "processed" ? "SUCCESS" : "CANCELLED", ...overrides }, type);
 
   return { service, world, refundRows, pendingRefund, event };
 }
 
 describe("asking for a refund", () => {
-  it("reserves the amount as a pending refund linked to the payment, and sends it to Razorpay in paise", async () => {
+  it("reserves the amount as a pending refund linked to the payment, and sends it to Cashfree in rupees", async () => {
     const { service, world, refundRows } = build();
     const result = await service.request(accounts, "orig-1", { amount: 10_000, reason: "Trip cancelled" });
     expect(result).toMatchObject({ status: "PENDING", amount: 10_000 });
     expect(result.message).toMatch(/5–7 working days/);
 
     expect(refundRows()).toHaveLength(1);
-    expect(refundRows()[0]).toMatchObject({ direction: "REFUND", method: "GATEWAY", amount: 10_000, status: "PENDING", refundOfId: "orig-1", bookingId: "booking-1", gatewayRef: "rfnd_CREATED00001", recordedById: "u-acc" });
+    expect(refundRows()[0]).toMatchObject({ direction: "REFUND", method: "GATEWAY", amount: 10_000, status: "PENDING", refundOfId: "orig-1", bookingId: "booking-1", gatewayRef: "cfr_CREATED1", recordedById: "u-acc" });
     expect(world.refundCalls).toHaveLength(1);
-    expect(world.refundCalls[0]).toMatchObject({ path: `/payments/${PAY}/refund`, amount: 1_000_000, speed: "normal", notes: { paymentRowId: refundRows()[0]!.id } });
+    expect(world.refundCalls[0]).toMatchObject({ path: `/orders/${ORDER}/refunds`, refund_amount: 10_000, refund_speed: "STANDARD", refund_id: refundIdFor(refundRows()[0]!.id) });
+    expect(world.refundCalls[0]!.refund_note).toMatch(/Trip cancelled/);
     expect(world.customerMails).toHaveLength(0); // not refunded yet
     expect(world.audits).toContain("payment.refund_requested");
   });
@@ -183,7 +195,7 @@ describe("asking for a refund", () => {
       { ...base, id: "pending", status: "PENDING" },
       { ...base, id: "a-refund", direction: "REFUND" },
       { ...base, id: "no-ref", gatewayRef: null },
-      { ...base, id: "odd-ref", gatewayRef: "rfnd_SOMETHING" },
+      { ...base, id: "no-order", paymentLinkId: null }, // e.g. paid through another gateway: there is no Cashfree order to refund
     ];
     world.payments.push(...variants);
     for (const v of variants) await expect(service.request(accounts, v.id, { reason: "x1" })).rejects.toMatchObject({ status: 409 });
@@ -191,23 +203,23 @@ describe("asking for a refund", () => {
     expect(refundRows().filter((r) => r.status === "PENDING" && !variants.includes(r))).toHaveLength(0);
   });
 
-  it("needs Razorpay to be connected", async () => {
+  it("needs Cashfree to be connected", async () => {
     const { service, refundRows } = build({ connected: false });
     await expect(service.request(accounts, "orig-1", { reason: "x1" })).rejects.toThrow(/isn't connected/);
     expect(refundRows()).toHaveLength(0);
   });
 
-  it("rejects the row and says why when Razorpay clearly refuses, freeing the amount to try again", async () => {
+  it("rejects the row and says why when Cashfree clearly refuses, freeing the amount to try again", async () => {
     const options: Options = { reply: { error: 400 } };
     const { service, refundRows } = build(options);
     await expect(service.request(accounts, "orig-1", { amount: 10_000, reason: "x1" })).rejects.toThrow(/more than the payment/);
     expect(refundRows()[0]).toMatchObject({ status: "REJECTED" });
-    expect(refundRows()[0]!.notes).toMatch(/Razorpay refused/);
-    options.reply = { status: "pending" }; // Razorpay is fine on the retry
+    expect(refundRows()[0]!.notes).toMatch(/Cashfree refused/);
+    options.reply = { status: "PENDING" }; // Cashfree is fine on the retry
     await expect(service.request(accounts, "orig-1", { amount: 25_000, reason: "retry" })).resolves.toMatchObject({ amount: 25_000 }); // the rejected 10,000 no longer counts against the 25,000
   });
 
-  it("leaves the refund pending, and doesn't claim it failed, when Razorpay's answer is unclear", async () => {
+  it("leaves the refund pending, and doesn't claim it failed, when Cashfree's answer is unclear", async () => {
     for (const reply of ["network", { error: 500 }] as const) {
       const { service, refundRows } = build({ reply });
       const result = await service.request(accounts, "orig-1", { amount: 10_000, reason: "x1" });
@@ -217,17 +229,17 @@ describe("asking for a refund", () => {
     }
   });
 
-  it("finishes at once when Razorpay has already processed it, and emails the customer", async () => {
-    const { service, refundRows, world } = build({ reply: { status: "processed" } });
+  it("finishes at once when Cashfree has already processed it, and emails the customer", async () => {
+    const { service, refundRows, world } = build({ reply: { status: "SUCCESS" } });
     const result = await service.request(accounts, "orig-1", { amount: 10_000, reason: "x1" });
     expect(result).toMatchObject({ status: "VERIFIED" });
-    expect(refundRows()[0]).toMatchObject({ status: "VERIFIED", gatewayRef: "rfnd_CREATED00001" });
+    expect(refundRows()[0]).toMatchObject({ status: "VERIFIED", gatewayRef: "cfr_CREATED1" });
     expect(world.customerMails).toHaveLength(1);
     expect(world.customerMails[0]).toMatchObject({ to: "asha@example.com", dedupeKey: `refund:${refundRows()[0]!.id}` });
   });
 });
 
-describe("Razorpay reports a refund", () => {
+describe("Cashfree reports a refund", () => {
   it("verifies our pending refund and emails the customer once", async () => {
     const { service, world, pendingRefund, event } = build();
     const row = pendingRefund();
@@ -240,14 +252,14 @@ describe("Razorpay reports a refund", () => {
     expect(world.audits).toContain("payment.refund_processed");
   });
 
-  it("matches our row by the note when the webhook beats the reply to our own request", async () => {
+  it("matches our row by the refund id we chose when the webhook beats the reply to our own request", async () => {
     const { service, pendingRefund, event } = build();
     const row = pendingRefund({ gatewayRef: null });
-    expect(await service.handleEvent(event("processed", { id: "rfnd_ARRIVEDFIRST1" }))).toEqual({ status: "processed" });
-    expect(row).toMatchObject({ status: "VERIFIED", gatewayRef: "rfnd_ARRIVEDFIRST1" });
+    expect(await service.handleEvent(event("processed", { cf_refund_id: "cfr_ARRIVEDFIRST" }))).toEqual({ status: "processed" });
+    expect(row).toMatchObject({ status: "VERIFIED", gatewayRef: "cfr_ARRIVEDFIRST" });
   });
 
-  it("marks the refund rejected and alerts staff when Razorpay fails it", async () => {
+  it("marks the refund rejected and alerts staff when Cashfree gives up on it", async () => {
     const { service, world, pendingRefund, event } = build();
     const row = pendingRefund();
     expect(await service.handleEvent(event("failed"))).toEqual({ status: "processed" });
@@ -262,33 +274,33 @@ describe("Razorpay reports a refund", () => {
     const done = pendingRefund({ status: "VERIFIED" });
     expect(await service.handleEvent(event("failed"))).toEqual({ status: "ignored" });
     expect(done.status).toBe("VERIFIED");
-    const failed = pendingRefund({ id: "refund-row-2", status: "REJECTED", gatewayRef: "rfnd_OTHER0000001" });
-    expect(await service.handleEvent(event("processed", { id: "rfnd_OTHER0000001", notes: { paymentRowId: "refund-row-2" } }))).toEqual({ status: "ignored" });
+    const failed = pendingRefund({ id: uuid(2), status: "REJECTED", gatewayRef: "cfr_OTHER0001" });
+    expect(await service.handleEvent(event("processed", { cf_refund_id: "cfr_OTHER0001", refund_id: refundIdFor(uuid(2)) }))).toEqual({ status: "ignored" });
     expect(failed.status).toBe("REJECTED");
   });
 
   it("does not trust an amount that differs from ours", async () => {
     const { service, pendingRefund, event, world } = build();
     const row = pendingRefund();
-    expect(await service.handleEvent(event("processed", { amount: 999_900 }))).toEqual({ status: "ignored" });
+    expect(await service.handleEvent(event("processed", { refund_amount: 9_999 }))).toEqual({ status: "ignored" });
     expect(row.status).toBe("PENDING");
     expect([...world.inbound.values()][0]).toMatchObject({ status: "FAILED" });
   });
 
-  it("records a refund made in the Razorpay dashboard, so the books match", async () => {
+  it("records a refund made in the Cashfree dashboard, so the books match", async () => {
     const { service, world, refundRows, event } = build();
-    expect(await service.handleEvent(event("processed", { id: "rfnd_DASHBOARD0001", amount: 600_000, notes: [] }))).toEqual({ status: "processed" });
+    expect(await service.handleEvent(event("processed", { cf_refund_id: "cfr_DASH0001", refund_id: "madeindashboard", refund_amount: 6_000 }))).toEqual({ status: "processed" });
     expect(refundRows()).toHaveLength(1);
-    expect(refundRows()[0]).toMatchObject({ direction: "REFUND", method: "GATEWAY", amount: 6000, status: "VERIFIED", refundOfId: "orig-1", gatewayRef: "rfnd_DASHBOARD0001", bookingId: "booking-1" });
+    expect(refundRows()[0]).toMatchObject({ direction: "REFUND", method: "GATEWAY", amount: 6000, status: "VERIFIED", refundOfId: "orig-1", gatewayRef: "cfr_DASH0001", bookingId: "booking-1" });
     expect(world.customerMails).toHaveLength(1);
-    expect(await service.handleEvent(event("processed", { id: "rfnd_DASHBOARD0001", amount: 600_000, notes: [] }))).toEqual({ status: "duplicate" });
+    expect(await service.handleEvent(event("processed", { cf_refund_id: "cfr_DASH0001", refund_id: "madeindashboard", refund_amount: 6_000 }))).toEqual({ status: "duplicate" });
     expect(refundRows()).toHaveLength(1);
   });
 
   it("ignores a dashboard refund for a payment it doesn't know, and a failed refund it never started", async () => {
     const { service, refundRows, event } = build();
-    expect(await service.handleEvent(event("processed", { id: "rfnd_STRANGER00001", payment_id: "pay_UNKNOWNPAY0001", notes: [] }))).toEqual({ status: "ignored" });
-    expect(await service.handleEvent(event("failed", { id: "rfnd_STRANGER00002", notes: [] }))).toEqual({ status: "ignored" });
+    expect(await service.handleEvent(event("processed", { cf_refund_id: "cfr_STRANGER1", refund_id: "madeindashboard", cf_payment_id: "999" }))).toEqual({ status: "ignored" });
+    expect(await service.handleEvent(event("failed", { cf_refund_id: "cfr_STRANGER2", refund_id: "madeindashboard" }))).toEqual({ status: "ignored" });
     expect(refundRows()).toHaveLength(0);
   });
 
@@ -307,39 +319,50 @@ describe("Razorpay reports a refund", () => {
 });
 
 describe("refund reconciliation", () => {
-  it("settles a pending refund that Razorpay has finished", async () => {
+  const cashfreeRefund = (status: string, overrides: Row = {}) => ({ cf_refund_id: "cfr_PENDING1", refund_id: refundIdFor(ROW), order_id: ORDER, cf_payment_id: PAY, refund_amount: 10_000, refund_status: status, ...overrides });
+
+  it("settles a pending refund that Cashfree has finished", async () => {
     const { service, world, pendingRefund } = build();
     const row = pendingRefund();
-    world.razorpayRefunds.set("rfnd_PENDING00001", { id: "rfnd_PENDING00001", payment_id: PAY, amount: 1_000_000, status: "processed" });
+    world.cashfreeRefunds.set(refundIdFor(ROW), cashfreeRefund("SUCCESS"));
     expect(await service.reconcilePending()).toEqual({ checked: 1, resolved: 1 });
     expect(row.status).toBe("VERIFIED");
     expect(world.customerMails).toHaveLength(1);
     expect(await service.reconcilePending()).toEqual({ checked: 0, resolved: 0 }); // nothing pending any more
   });
 
-  it("leaves a refund alone while Razorpay still has it pending, and skips very recent ones", async () => {
+  it("leaves a refund alone while Cashfree still has it pending, and skips very recent ones", async () => {
     const { service, world, pendingRefund } = build();
     const row = pendingRefund();
-    world.razorpayRefunds.set("rfnd_PENDING00001", { id: "rfnd_PENDING00001", payment_id: PAY, amount: 1_000_000, status: "pending" });
+    world.cashfreeRefunds.set(refundIdFor(ROW), cashfreeRefund("PENDING"));
     expect(await service.reconcilePending()).toEqual({ checked: 1, resolved: 0 });
     expect(row.status).toBe("PENDING");
-    const fresh = pendingRefund({ id: "fresh", createdAt: new Date(), gatewayRef: null });
+    const fresh = pendingRefund({ id: uuid(3), createdAt: new Date(), gatewayRef: null });
     expect((await service.reconcilePending()).checked).toBe(1); // the fresh one isn't looked at yet
     expect(fresh.status).toBe("PENDING");
   });
 
-  it("finds a refund whose id we never learned, by the note we attached, and settles it", async () => {
+  it("finds a refund whose reply we lost, by the refund id we chose, and settles it", async () => {
     const { service, world, pendingRefund } = build();
     const row = pendingRefund({ gatewayRef: null });
-    world.paymentRefunds.push({ id: "rfnd_OTHERONE00001", payment_id: PAY, amount: 500_000, status: "processed", notes: { paymentRowId: "someone-else" } }, { id: "rfnd_OURS000000001", payment_id: PAY, amount: 1_000_000, status: "processed", notes: { paymentRowId: "refund-row" } });
+    world.cashfreeRefunds.set(refundIdFor(ROW), cashfreeRefund("SUCCESS", { cf_refund_id: "cfr_OURS0001" }));
     expect(await service.reconcilePending()).toEqual({ checked: 1, resolved: 1 });
-    expect(row).toMatchObject({ status: "VERIFIED", gatewayRef: "rfnd_OURS000000001" });
+    expect(row).toMatchObject({ status: "VERIFIED", gatewayRef: "cfr_OURS0001" });
   });
 
-  it("frees the amount when an old request never reached Razorpay, but waits if it is recent", async () => {
+  it("rejects a refund Cashfree cancelled, and alerts staff", async () => {
     const { service, world, pendingRefund } = build();
-    const recent = pendingRefund({ id: "recent", gatewayRef: null, createdAt: new Date(Date.now() - 5 * 60_000) });
-    const old = pendingRefund({ id: "old", gatewayRef: null, createdAt: new Date(Date.now() - 30 * 60_000) });
+    const row = pendingRefund();
+    world.cashfreeRefunds.set(refundIdFor(ROW), cashfreeRefund("CANCELLED"));
+    expect(await service.reconcilePending()).toEqual({ checked: 1, resolved: 1 });
+    expect(row.status).toBe("REJECTED");
+    expect(world.staffMails).toHaveLength(1);
+  });
+
+  it("frees the amount when an old request never reached Cashfree, but waits if it is recent", async () => {
+    const { service, world, pendingRefund } = build();
+    const recent = pendingRefund({ id: uuid(4), gatewayRef: null, createdAt: new Date(Date.now() - 5 * 60_000) });
+    const old = pendingRefund({ id: uuid(5), gatewayRef: null, createdAt: new Date(Date.now() - 30 * 60_000) });
     expect(await service.reconcilePending()).toEqual({ checked: 2, resolved: 1 });
     expect(recent.status).toBe("PENDING");
     expect(old.status).toBe("REJECTED");
@@ -347,11 +370,7 @@ describe("refund reconciliation", () => {
     expect(world.staffMails).toHaveLength(0);
   });
 
-  it("carries on when Razorpay can't be reached, and does nothing when it isn't connected", async () => {
-    const down = build();
-    const row = down.pendingRefund();
-    expect(await down.service.reconcilePending()).toEqual({ checked: 1, resolved: 0 }); // fetch of an unknown refund 404s: skipped
-    expect(row.status).toBe("PENDING");
+  it("does nothing when Cashfree isn't connected", async () => {
     expect(await build({ connected: false }).service.reconcilePending()).toEqual({ checked: 0, resolved: 0 });
   });
 });

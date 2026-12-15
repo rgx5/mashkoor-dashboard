@@ -41,7 +41,7 @@ export class AdminPaymentsController {
     return this.payments.verify(actor, id);
   }
 
-  /** Refund an online payment through Razorpay. Super Admin and Accounts only (the `refund` permission). */
+  /** Refund an online payment through Cashfree. Super Admin and Accounts only (the `refund` permission). */
   @Post(":id/refund")
   @HttpCode(200)
   @CheckAbility("refund", "Booking")

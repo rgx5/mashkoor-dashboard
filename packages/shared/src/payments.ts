@@ -54,7 +54,7 @@ export const gatewayRefundInputSchema = z.object({
 export type GatewayRefundInput = z.input<typeof gatewayRefundInputSchema>;
 export type GatewayRefundData = z.output<typeof gatewayRefundInputSchema>;
 
-/** What staff see after asking for a refund. A refund counts on the booking only once Razorpay has completed it, so `status` is usually PENDING at first. */
+/** What staff see after asking for a refund. A refund counts on the booking only once Cashfree has completed it, so `status` is usually PENDING at first. */
 export interface GatewayRefundResult {
   id: string;
   receiptNo: string;
@@ -137,7 +137,7 @@ export interface PublicPaymentLink {
   description: string;
   expiresAt: string;
   receiptNo: string | null;
-  /** Which checkout to show: "mock" is the test one, "razorpay" opens Razorpay. Null = online payment isn't set up, so the page asks them to contact the agency. */
+  /** Which checkout to show: "mock" is the test one, "cashfree" opens Cashfree. Null = online payment isn't set up, so the page asks them to contact the agency. */
   gateway: PaymentGatewayName | null;
   company: { name: string; phone: string | null };
 }
@@ -150,46 +150,39 @@ export const mockCheckoutSchema = z.object({
 });
 export type MockCheckoutInput = z.output<typeof mockCheckoutSchema>;
 
-export const PAYMENT_GATEWAY_NAMES = ["mock", "razorpay"] as const;
+export const PAYMENT_GATEWAY_NAMES = ["mock", "cashfree"] as const;
 export type PaymentGatewayName = (typeof PAYMENT_GATEWAY_NAMES)[number];
 
-/** What the browser needs to open Razorpay Checkout. The key id is public by design; the secret never leaves the server. */
-export interface RazorpayCheckout {
-  keyId: string;
-  /** Shown at the top of the Razorpay window. */
-  name: string;
-  description: string;
-  testMode: boolean;
-  prefill: { name: string; email: string | null; contact: string | null };
+/** What the browser needs to open Cashfree Checkout. The session id is single-use and tied to one order; the secret never leaves the server. */
+export interface CashfreeCheckout {
+  paymentSessionId: string;
+  /** Which Cashfree environment the session belongs to; the browser SDK must be started in the same one. */
+  mode: "sandbox" | "production";
 }
 
 export interface CheckoutOrder {
   orderId: string;
   amount: number;
   gateway: PaymentGatewayName;
-  razorpay?: RazorpayCheckout;
+  cashfree?: CashfreeCheckout;
 }
 
-/** Sent by the browser when Razorpay Checkout reports success. The server re-checks it with Razorpay before recording anything. */
-export const confirmCheckoutSchema = z.object({
-  orderId: z.string().trim().regex(/^order_[A-Za-z0-9]{6,40}$/, "Invalid order"),
-  paymentId: z.string().trim().regex(/^pay_[A-Za-z0-9]{6,40}$/, "Invalid payment"),
-  signature: z.string().trim().regex(/^[a-f0-9]{64}$/, "Invalid signature"),
-});
+/** Sent by the browser when Cashfree Checkout reports it finished. Only a hint: the server asks Cashfree what happened before recording anything. */
+export const confirmCheckoutSchema = z.object({ orderId: z.string().trim().regex(/^[A-Za-z0-9_-]{3,45}$/, "Invalid order") });
 export type ConfirmCheckoutInput = z.output<typeof confirmCheckoutSchema>;
 
 // ─── Gateway settings (Administration → Payment gateway) ────────────────────
 
-export const RAZORPAY_KEY_ID_PATTERN = /^rzp_(test|live)_[A-Za-z0-9]{6,40}$/;
-
 const blankToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
 
-/** Secrets are optional on update: leaving one blank keeps the saved value, so the key id can be changed without re-typing them. */
+export const CASHFREE_MODES = ["sandbox", "production"] as const;
+
+/** The secret is optional on update: leaving it blank keeps the saved one, so the app id or mode can be changed without re-typing it. Cashfree signs webhooks with this same secret, so there is no separate webhook secret. */
 export const gatewaySettingsInputSchema = z.object({
   enabled: z.boolean().default(true),
-  keyId: z.string().trim().regex(RAZORPAY_KEY_ID_PATTERN, "That doesn't look like a Razorpay key id (it starts with rzp_test_ or rzp_live_)"),
-  keySecret: z.preprocess(blankToUndefined, z.string().trim().min(10, "That key secret looks too short").max(100).optional()),
-  webhookSecret: z.preprocess(blankToUndefined, z.string().trim().min(8, "The webhook secret must be at least 8 characters").max(200).optional()),
+  mode: z.enum(CASHFREE_MODES).default("sandbox"),
+  appId: z.string().trim().regex(/^[A-Za-z0-9_]{6,60}$/, "That doesn't look like a Cashfree App ID"),
+  secretKey: z.preprocess(blankToUndefined, z.string().trim().min(10, "That secret key looks too short").max(200).optional()),
 });
 export type GatewaySettingsInput = z.input<typeof gatewaySettingsInputSchema>;
 export type GatewaySettingsData = z.output<typeof gatewaySettingsInputSchema>;
@@ -198,17 +191,16 @@ export type GatewaySettingsData = z.output<typeof gatewaySettingsInputSchema>;
 export interface GatewaySettings {
   /** Which checkout customers get right now. */
   active: PaymentGatewayName | null;
-  razorpay: {
+  cashfree: {
     enabled: boolean;
-    keyId: string | null;
-    mode: "test" | "live" | null;
-    hasKeySecret: boolean;
-    hasWebhookSecret: boolean;
+    appId: string | null;
+    mode: "sandbox" | "production" | null;
+    hasSecretKey: boolean;
     verifiedAt: string | null;
     /** "settings" = saved here, "env" = from the server's environment file, "none" = not set up. */
     source: "settings" | "env" | "none";
   };
-  /** Paste this into Razorpay → Settings → Webhooks. It has to be reachable from the internet. */
+  /** Paste this into Cashfree → Developers → Webhooks. It has to be reachable from the internet. */
   webhookUrl: string;
   /** The test gateway is only offered outside production. */
   mockAvailable: boolean;
@@ -216,6 +208,6 @@ export interface GatewaySettings {
 
 export interface GatewayTestResult {
   ok: boolean;
-  mode: "test" | "live" | null;
+  mode: "sandbox" | "production" | null;
   message: string;
 }

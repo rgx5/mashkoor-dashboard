@@ -8,7 +8,7 @@ import { Dialog } from "@/core/ui/Dialog";
 import { FormError, TextareaField, TextField } from "@/core/ui/form";
 import { useRefundPayment } from "./api";
 
-/** Sends money back to the customer's original payment method through Razorpay. A refund can't be undone, so it asks for a reason and spells out the amount. */
+/** Sends money back to the customer's original payment method through Cashfree. A refund can't be undone, so it asks for a reason and spells out the amount. */
 export function RefundDialog({ payment, onClose }: { payment: PaymentRow; onClose: () => void }) {
   const refund = useRefundPayment();
   const refundable = payment.refundableAmount ?? 0;
@@ -30,7 +30,7 @@ export function RefundDialog({ payment, onClose }: { payment: PaymentRow; onClos
   };
 
   return (
-    <Dialog open onClose={onClose} title="Refund online payment" description={`Send money back to the customer through Razorpay, for ${payment.receiptNo} (${formatINR(payment.amount)}).`}>
+    <Dialog open onClose={onClose} title="Refund online payment" description={`Send money back to the customer through Cashfree, for ${payment.receiptNo} (${formatINR(payment.amount)}).`}>
       <div className="space-y-4">
         <FormError message={error} />
         <TextField
@@ -46,7 +46,7 @@ export function RefundDialog({ payment, onClose }: { payment: PaymentRow; onClos
         />
         <TextareaField label="Reason" hint="Kept on the record, e.g. “Trip cancelled by customer”" value={reason} onChange={(e) => setReason(e.target.value)} />
         <p className="rounded-lg bg-surface px-3 py-2 text-xs text-ink-700">
-          The money goes back to the card or UPI account the customer paid from, usually within 5–7 working days. The booking's balance changes once Razorpay completes it, and the customer is emailed then. <strong>This can't be undone.</strong>
+          The money goes back to the card or UPI account the customer paid from, usually within 5–7 working days. The booking's balance changes once Cashfree completes it, and the customer is emailed then. <strong>This can't be undone.</strong>
         </p>
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose} disabled={refund.isPending}>

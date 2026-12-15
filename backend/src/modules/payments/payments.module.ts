@@ -8,7 +8,7 @@ import { GatewayConfigService } from "./gateway/gateway-config.service";
 import { MockPaymentGateway } from "./gateway/mock-gateway";
 import { AdminPaymentLinksController, PaymentWebhookController, PublicPayController } from "./payment-links.controllers";
 
-/** M11 · Payments: offline collections, payment links, and online payment through Razorpay (or a mock gateway in development). */
+/** M11 · Payments: offline collections, payment links, and online payment through Cashfree (or a mock gateway in development). */
 @Module({
   controllers: [AdminPaymentsController, AdminGatewayController, AdminPaymentLinksController, PublicPayController, PaymentWebhookController],
   providers: [PaymentsService, PaymentLinksService, RefundsService, MockPaymentGateway, GatewayConfigService],

@@ -4,7 +4,7 @@ import type { AppModule } from "@/core/modules/types";
 export { BookingPaymentsPanel, RecordPaymentDialog } from "./BookingPaymentsPanel";
 export { useRejectPayment, useVerifyPayment } from "./api";
 
-/** M11 · Payments — the collections register, and online payment through Razorpay (connected by the provider under System → Payment gateway). */
+/** M11 · Payments — the collections register, and online payment through Cashfree (connected by the provider under System → Payment gateway). */
 export const paymentsModule: AppModule = {
   id: "payments",
   admin: {

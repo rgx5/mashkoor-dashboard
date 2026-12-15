@@ -18,28 +18,27 @@ const METHODS: Record<Method, { label: string; hint: string; icon: typeof Credit
   NETBANKING: { label: "Net banking", hint: "Your bank's website", icon: Landmark },
 };
 
-/** The slice of Razorpay Checkout's browser API we use. */
-interface RazorpayResponse {
-  razorpay_payment_id: string;
-  razorpay_order_id: string;
-  razorpay_signature: string;
+/** The slice of Cashfree's browser SDK we use. */
+interface CashfreeResult {
+  error?: { message?: string };
+  paymentDetails?: { paymentMessage?: string };
+  redirect?: boolean;
 }
-interface RazorpayInstance {
-  open(): void;
-  on(event: "payment.failed", handler: (response: { error: { description?: string } }) => void): void;
+interface CashfreeSdk {
+  checkout(options: { paymentSessionId: string; redirectTarget: "_modal" | "_self" }): Promise<CashfreeResult | undefined>;
 }
 declare global {
   interface Window {
-    Razorpay?: new (options: Record<string, unknown>) => RazorpayInstance;
+    Cashfree?: (options: { mode: "sandbox" | "production" }) => CashfreeSdk;
   }
 }
 
-const CHECKOUT_SRC = "https://checkout.razorpay.com/v1/checkout.js";
+const CHECKOUT_SRC = "https://sdk.cashfree.com/js/v3/cashfree.js";
 let checkoutScript: Promise<void> | null = null;
 
-/** Loads Razorpay's script once, on demand: only customers who actually pay need it. */
+/** Loads Cashfree's script once, on demand: only customers who actually pay need it. */
 function loadCheckout(): Promise<void> {
-  if (window.Razorpay) return Promise.resolve();
+  if (window.Cashfree) return Promise.resolve();
   checkoutScript ??= new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
     script.src = CHECKOUT_SRC;
@@ -67,7 +66,7 @@ function Shell({ children, company }: { children: React.ReactNode; company?: str
   );
 }
 
-/** How long to keep asking the server whether a payment has been recorded, after Razorpay says it went through. */
+/** How long to keep asking the server whether a payment has been recorded, after Cashfree says it went through. */
 const CONFIRM_POLL_MS = 3000;
 const CONFIRM_GIVE_UP_MS = 45_000;
 
@@ -86,7 +85,7 @@ export function PaymentLinkPage() {
   const [busy, setBusy] = useState<"SUCCESS" | "FAILURE" | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
-  // After Razorpay reports success we poll for a while, then stop and tell the customer what to expect.
+  // After Cashfree reports success we poll for a while, then stop and tell the customer what to expect.
   useEffect(() => {
     if (confirm !== "checking") return;
     const timer = setTimeout(() => setConfirm("stalled"), CONFIRM_GIVE_UP_MS);
@@ -127,46 +126,34 @@ export function PaymentLinkPage() {
     }
   };
 
-  /** Hands the result to the server, which re-checks it with Razorpay before recording anything. */
-  const confirmWithServer = async (response: RazorpayResponse) => {
-    setConfirm("checking");
+  /** Tells the server the window closed; it asks Cashfree what happened before recording anything. */
+  const confirmWithServer = async (orderId: string) => {
     try {
-      const updated = await publicApi.post<PublicPaymentLink>(`/pay/${token}/confirm`, { orderId: response.razorpay_order_id, paymentId: response.razorpay_payment_id, signature: response.razorpay_signature });
+      const updated = await publicApi.post<PublicPaymentLink>(`/pay/${token}/confirm`, { orderId });
       client.setQueryData(["public", "pay", token], updated);
+      return updated;
     } catch {
-      /* the polling and the server's own checks will pick it up */
-    } finally {
-      setBusy(null);
+      return null; // the polling and the server's own checks will pick it up
     }
   };
 
-  const razorpayPay = async () => {
+  const cashfreePay = async () => {
     setBusy("SUCCESS");
     setFailure(null);
     try {
       const order = await publicApi.post<CheckoutOrder>(`/pay/${token}/checkout`);
-      if (order.gateway !== "razorpay" || !order.razorpay) throw new Error("Online payment isn't available right now.");
+      if (order.gateway !== "cashfree" || !order.cashfree) throw new Error("Online payment isn't available right now.");
       await loadCheckout();
-      const brand = getComputedStyle(document.documentElement).getPropertyValue("--color-plum-600").trim() || "#1272e0";
-      const checkout = new window.Razorpay!({
-        key: order.razorpay.keyId,
-        order_id: order.orderId,
-        amount: order.amount * 100,
-        currency: "INR",
-        name: order.razorpay.name,
-        description: order.razorpay.description,
-        prefill: { name: order.razorpay.prefill.name, email: order.razorpay.prefill.email ?? undefined, contact: order.razorpay.prefill.contact ?? undefined },
-        theme: { color: brand },
-        handler: (response: RazorpayResponse) => void confirmWithServer(response),
-        modal: { ondismiss: () => setBusy(null) },
-      });
-      checkout.on("payment.failed", (r) => {
-        setFailure(`${r.error.description ?? "The payment didn't go through"}. You haven't been charged for a failed payment — you can try again.`);
-        setBusy(null);
-      });
-      checkout.open();
+      const result = await window.Cashfree!({ mode: order.cashfree.mode }).checkout({ paymentSessionId: order.cashfree.paymentSessionId, redirectTarget: "_modal" });
+      // The window closing says nothing about the money, so always ask the server; it checks with Cashfree.
+      const updated = await confirmWithServer(order.orderId);
+      if (updated?.status !== "PAID") {
+        if (result?.paymentDetails) setConfirm("checking"); // a payment was made but isn't recorded yet: wait for it, never invite a second one
+        else if (result?.error) setFailure(`${result.error.message ?? "The payment didn't go through"}. You haven't been charged for a failed payment — you can try again.`);
+      }
     } catch (e) {
       setFailure(errorMessage(e));
+    } finally {
       setBusy(null);
     }
   };
@@ -195,7 +182,7 @@ export function PaymentLinkPage() {
       </Shell>
     );
 
-  // Razorpay said it went through but our record isn't updated yet: never invite a second payment.
+  // Cashfree said it went through but our record isn't updated yet: never invite a second payment.
   if (confirm !== "idle")
     return (
       <Shell company={link.company.name}>
@@ -236,16 +223,16 @@ export function PaymentLinkPage() {
       </Shell>
     );
 
-  if (link.gateway === "razorpay")
+  if (link.gateway === "cashfree")
     return (
       <Shell company={link.company.name}>
         <h1 className="mb-4 text-lg font-semibold">Complete your payment</h1>
         {summary}
         {failure && <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{failure}</p>}
-        <Button size="lg" className="mt-5 w-full" onClick={() => void razorpayPay()} loading={busy !== null} disabled={busy !== null}>
+        <Button size="lg" className="mt-5 w-full" onClick={() => void cashfreePay()} loading={busy !== null} disabled={busy !== null}>
           Pay {formatINR(link.amount)}
         </Button>
-        <p className="mt-3 text-center text-xs text-ink-500">Pay by UPI, card or net banking. You'll be taken to a secure Razorpay window.</p>
+        <p className="mt-3 text-center text-xs text-ink-500">Pay by UPI, card or net banking. You'll be taken to a secure Cashfree window.</p>
         <p className="mt-1 text-center text-xs text-ink-500">Link valid until {formatDateTime(link.expiresAt)}</p>
       </Shell>
     );
@@ -287,7 +274,7 @@ export function PaymentLinkPage() {
       </button>
 
       <div className="mt-5 rounded-lg bg-gold-50 px-3 py-2 text-xs text-gold-700">
-        <strong>Test mode.</strong> No real money moves. Connect Razorpay in the dashboard to take real payments.
+        <strong>Test mode.</strong> No real money moves. Connect Cashfree in the dashboard to take real payments.
       </div>
       <p className="mt-3 text-center text-xs text-ink-500">Link valid until {formatDateTime(link.expiresAt)}</p>
     </Shell>

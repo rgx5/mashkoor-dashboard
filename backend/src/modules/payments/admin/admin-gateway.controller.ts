@@ -7,7 +7,7 @@ import { ZodPipe } from "../../../core/http/zod.pipe";
 import { CheckAbility } from "../../../core/rbac/policies.guard";
 import { GatewayConfigService } from "../gateway/gateway-config.service";
 
-/** `/api/v1/admin/payment-gateway` — connect Razorpay: save the keys (stored encrypted) and check they work. */
+/** `/api/v1/admin/payment-gateway` — connect Cashfree: save the keys (stored encrypted) and check they work. */
 @PortalController("admin", "payment-gateway")
 @RequireFeatures("payments")
 export class AdminGatewayController {

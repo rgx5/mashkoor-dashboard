@@ -28,8 +28,8 @@ export interface NotificationRow {
 
 export interface IntegrationStatus {
   mail: { provider: "console" | "msg91"; configured: boolean; from: string | null; missing: string[] };
-  /** Which checkout customers get right now: "razorpay", the "mock" test gateway, or "none" (online payment off). */
-  payments: { gateway: "mock" | "razorpay" | "none"; mode: "test" | "live" | null; note: string };
+  /** Which checkout customers get right now: "cashfree", the "mock" test gateway, or "none" (online payment off). */
+  payments: { gateway: "mock" | "cashfree" | "none"; mode: "sandbox" | "production" | null; note: string };
   whatsapp: { mode: "click-to-chat" };
 }
 

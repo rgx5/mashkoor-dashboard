@@ -26,10 +26,11 @@ const envSchema = z.object({
   MSG91_EMAIL_TEMPLATE_ID: z.string().optional(),
   MSG91_EMAIL_API_URL: z.url().default("https://control.msg91.com/api/v5/email/send"),
   // Payments: only a mock gateway exists until one is chosen. Its webhook is signed with this secret.
-  PAYMENT_GATEWAY: z.enum(["mock", "razorpay"]).default("mock"),
-  RAZORPAY_KEY_ID: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
-  RAZORPAY_KEY_SECRET: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
-  RAZORPAY_WEBHOOK_SECRET: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  PAYMENT_GATEWAY: z.enum(["mock", "cashfree"]).default("mock"),
+  CASHFREE_APP_ID: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  CASHFREE_SECRET_KEY: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  // Cashfree test keys only work against its sandbox, live keys only against production.
+  CASHFREE_MODE: z.enum(["sandbox", "production"]).default("sandbox"),
   // First-run setup: the one-time code that lets whoever installs this server create the first Super Admin at /setup.
   // On a production server with no value here, /setup is switched off.
   SETUP_TOKEN: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(16, "SETUP_TOKEN must be at least 16 characters").optional()),
@@ -52,6 +53,11 @@ const envSchema = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((v) => v === "true"),
+  // Files customers send themselves are scanned for viruses before they are kept. "clamav" talks to a ClamAV daemon (clamd) at
+  // CLAMAV_HOST:CLAMAV_PORT. Unset: on in production, off in development. With it on and the scanner unreachable, customer uploads are refused.
+  DOCUMENT_SCAN: z.enum(["clamav", "off"]).optional(),
+  CLAMAV_HOST: z.string().default("clamav"),
+  CLAMAV_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
 });
 
 export type Env = z.infer<typeof envSchema>;

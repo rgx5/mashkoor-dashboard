@@ -15,7 +15,7 @@ import { PrismaService } from "../../../core/prisma/prisma.service";
 import { AbilityFactory } from "../../../core/rbac/ability.factory";
 import { GatewayConfigService } from "../gateway/gateway-config.service";
 import { MockPaymentGateway, type GatewayEvent } from "../gateway/mock-gateway";
-import { capturedEventFromPayment, eventFromWebhook, GatewayError, refundEventFromWebhook } from "../gateway/razorpay.client";
+import { capturedEventFromPayment, eventFromWebhook, GatewayError, isCashfreeOrderId, orderIdFor, refundEventFromWebhook } from "../gateway/cashfree.client";
 import { PaymentsService } from "./payments.service";
 import { RefundsService } from "./refunds.service";
 
@@ -229,29 +229,28 @@ export class PaymentLinksService {
 
     const booking = await this.prisma.booking.findUniqueOrThrow({ where: { id: link.bookingId }, include: { customer: true } });
     if (booking.currency !== "INR") throw AppError.conflict("Online payment is only available for bookings in rupees — please contact us to pay");
-    // One order per link. Reusing it means a payment started in an older browser tab still matches this link.
-    let orderId = link.gatewayOrderId?.startsWith("order_") ? link.gatewayOrderId : null;
-    if (!orderId) {
-      try {
-        orderId = (await active.client.createOrder({ amount: link.amount, receipt: link.id, notes: { bookingRef: booking.refNo, paymentLinkId: link.id } })).id;
-      } catch (error) {
-        this.logger.error(`Couldn't create a Razorpay order for link ${link.id}: ${error instanceof Error ? error.message : error}`);
-        throw new AppError(HttpStatus.BAD_GATEWAY, "GATEWAY_ERROR", "We couldn't start the payment. Please try again in a moment.");
-      }
-      await this.prisma.paymentLink.update({ where: { id: link.id }, data: { gatewayOrderId: orderId } });
+    // One order per link. Reusing it means a payment started in an older browser tab still matches this link, and the customer can never pay the same link twice.
+    const orderId = isCashfreeOrderId(link.gatewayOrderId) ? link.gatewayOrderId : orderIdFor(link.id);
+    try {
+      const paymentSessionId = isCashfreeOrderId(link.gatewayOrderId)
+        ? (await active.client.fetchOrderSession(orderId)).paymentSessionId
+        : (
+            await active.client.createOrder({
+              orderId,
+              amount: link.amount,
+              customer: { id: booking.customerId.replace(/-/g, ""), name: booking.customer.fullName, email: booking.customer.email, phone: booking.customer.phone },
+              returnUrl: this.url(token),
+              notifyUrl: `${this.config.get("APP_URL").replace(/\/$/, "")}/api/v1/webhooks/payments/cashfree`,
+              expiresAt: link.expiresAt,
+              note: `Booking ${booking.refNo}`,
+            })
+          ).paymentSessionId;
+      if (!isCashfreeOrderId(link.gatewayOrderId)) await this.prisma.paymentLink.update({ where: { id: link.id }, data: { gatewayOrderId: orderId } });
+      return { orderId, amount: link.amount, gateway: "cashfree", cashfree: { paymentSessionId, mode: active.client.mode } };
+    } catch (error) {
+      this.logger.error(`Couldn't start a Cashfree payment for link ${link.id}: ${error instanceof Error ? error.message : error}`);
+      throw new AppError(HttpStatus.BAD_GATEWAY, "GATEWAY_ERROR", "We couldn't start the payment. Please try again in a moment.");
     }
-    return {
-      orderId,
-      amount: link.amount,
-      gateway: "razorpay",
-      razorpay: {
-        keyId: active.client.keyId,
-        name: await this.companyName(),
-        description: `Booking ${booking.refNo}`,
-        testMode: active.client.testMode,
-        prefill: { name: booking.customer.fullName, email: booking.customer.email, contact: booking.customer.phone },
-      },
-    };
   }
 
   /**
@@ -269,22 +268,21 @@ export class PaymentLinksService {
   }
 
   /**
-   * Step 2 with Razorpay: Checkout told the browser the payment succeeded. That is only a hint — the signature is checked and the
-   * payment is fetched from Razorpay itself before anything is recorded. If Razorpay can't be reached or the payment isn't captured
-   * yet, nothing happens here and the webhook or the reconciliation job records it when it is.
+   * Step 2 with Cashfree: Checkout told the browser it finished. That is only a hint — Cashfree itself is asked what happened to this
+   * order before anything is recorded. If it can't be reached or no payment has succeeded yet, nothing happens here and the webhook or
+   * the reconciliation job records it when it has.
    */
   async confirmCheckout(token: string, input: ConfirmCheckoutInput): Promise<PublicPaymentLink> {
     const link = await this.findByToken(token);
     const active = await this.gateways.active();
-    if (active?.name !== "razorpay") throw AppError.conflict("Online payments aren't available");
+    if (active?.name !== "cashfree") throw AppError.conflict("Online payments aren't available");
     if (link.gatewayOrderId !== input.orderId) throw AppError.conflict("Start the payment again");
-    if (!active.client.verifyCheckoutSignature(input.orderId, input.paymentId, input.signature)) throw new AppError(HttpStatus.BAD_REQUEST, "INVALID_SIGNATURE", "We couldn't verify that payment.");
     try {
-      const payment = await active.client.fetchPayment(input.paymentId);
-      if (payment.order_id === input.orderId && payment.status === "captured") await this.processEvent(capturedEventFromPayment(payment, input.orderId));
+      const paid = (await active.client.fetchOrderPayments(input.orderId)).find((p) => p.payment_status === "SUCCESS");
+      if (paid) await this.processEvent(capturedEventFromPayment(paid, input.orderId));
     } catch (error) {
       if (!(error instanceof GatewayError)) throw error;
-      this.logger.warn(`Couldn't confirm payment ${input.paymentId} with Razorpay yet: ${error.message}`);
+      this.logger.warn(`Couldn't confirm order ${input.orderId} with Cashfree yet: ${error.message}`);
     }
     return this.view(token);
   }
@@ -297,40 +295,40 @@ export class PaymentLinksService {
     return this.processEvent(event);
   }
 
-  /** Entry point for Razorpay. The signature covers the exact bytes Razorpay sent, so it is checked before the body is even parsed. */
-  async handleRazorpayWebhook(rawBody: Buffer | undefined, signature: string | undefined, eventId: string | undefined): Promise<EventResult> {
-    const razorpay = await this.gateways.razorpay();
-    if (!razorpay?.client.hasWebhookSecret || !rawBody) throw AppError.notFound("Gateway");
-    if (!razorpay.client.verifyWebhookSignature(rawBody, signature)) throw new AppError(HttpStatus.UNAUTHORIZED, "INVALID_SIGNATURE", "Signature check failed");
+  /** Entry point for Cashfree. The signature covers the timestamp and the exact bytes Cashfree sent, so it is checked before the body is even parsed. */
+  async handleCashfreeWebhook(rawBody: Buffer | undefined, signature: string | undefined, timestamp: string | undefined): Promise<EventResult> {
+    const cashfree = await this.gateways.cashfree();
+    if (!cashfree || !rawBody) throw AppError.notFound("Gateway");
+    if (!cashfree.client.verifyWebhookSignature(rawBody, timestamp, signature)) throw new AppError(HttpStatus.UNAUTHORIZED, "INVALID_SIGNATURE", "Signature check failed");
     let body: unknown;
     try {
       body = JSON.parse(rawBody.toString("utf8"));
     } catch {
       throw new AppError(HttpStatus.BAD_REQUEST, "BAD_REQUEST", "The webhook body isn't valid JSON");
     }
-    const refund = refundEventFromWebhook(body, eventId);
+    const refund = refundEventFromWebhook(body);
     if (refund) return this.refunds.handleEvent(refund);
-    const event = eventFromWebhook(body, eventId);
-    return event ? this.processEvent(event) : { status: "ignored" }; // other Razorpay events (orders, refund.created …) are acknowledged and left alone
+    const event = eventFromWebhook(body);
+    return event ? this.processEvent(event) : { status: "ignored" }; // other Cashfree events (dropped checkouts, charges …) are acknowledged and left alone
   }
 
   /**
-   * Safety net for a webhook that never arrived (the server was down, the URL was wrong): asks Razorpay about links that have an
-   * order and are still open, and records any captured payment it finds. Safe to run as often as you like.
+   * Safety net for a webhook that never arrived (the server was down, the URL was wrong): asks Cashfree about links that have an
+   * order and are still open, and records any successful payment it finds. Safe to run as often as you like.
    */
   async reconcileGatewayPayments(): Promise<{ checked: number; recorded: number }> {
-    const razorpay = await this.gateways.razorpay();
-    if (!razorpay?.enabled) return { checked: 0, recorded: 0 };
+    const cashfree = await this.gateways.cashfree();
+    if (!cashfree?.enabled) return { checked: 0, recorded: 0 };
     const links = await this.prisma.paymentLink.findMany({
-      where: { gatewayOrderId: { startsWith: "order_" }, status: { in: ["ACTIVE", "EXPIRED"] }, createdAt: { gt: new Date(Date.now() - 7 * 24 * HOUR) } },
+      where: { gatewayOrderId: { startsWith: "mk_" }, status: { in: ["ACTIVE", "EXPIRED"] }, createdAt: { gt: new Date(Date.now() - 7 * 24 * HOUR) } },
       orderBy: { createdAt: "desc" },
       take: 50,
     });
     let recorded = 0;
     for (const link of links) {
       try {
-        const payments = await razorpay.client.fetchOrderPayments(link.gatewayOrderId!);
-        const captured = payments.find((p) => p.status === "captured");
+        const payments = await cashfree.client.fetchOrderPayments(link.gatewayOrderId!);
+        const captured = payments.find((p) => p.payment_status === "SUCCESS");
         if (captured && (await this.processEvent(capturedEventFromPayment(captured, link.gatewayOrderId!))).status === "processed") recorded++;
       } catch (error) {
         this.logger.warn(`Reconciliation skipped link ${link.id}: ${error instanceof Error ? error.message : error}`);

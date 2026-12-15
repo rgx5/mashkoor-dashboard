@@ -82,7 +82,7 @@ function build(invoices: Row[], options: Options = {}) {
     mail as never,
     company as never,
     links as never,
-    { activeName: async () => (options.gateway === false ? null : "razorpay") } as never,
+    { activeName: async () => (options.gateway === false ? null : "cashfree") } as never,
     new InvoiceLinkService({ get: (key: string) => (key === "TOKEN_PEPPER" ? "pepper-for-tests-only" : "https://app.test") } as never),
   );
   return { service, world };

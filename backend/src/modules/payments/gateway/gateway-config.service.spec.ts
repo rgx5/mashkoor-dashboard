@@ -1,10 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { FieldEncryptionService } from "../../../core/crypto/field-encryption.service";
 import { GatewayConfigService } from "./gateway-config.service";
 
-const KEY_ID = "rzp_test_AbCdEf123456";
-const KEY_SECRET = "plain-key-secret-123";
-const WEBHOOK_SECRET = "plain-webhook-secret";
+const APP_ID = "TEST10000abcdef";
+const SECRET = "cfsk_ma_test_plain_secret_123";
 const actor = { id: "admin-1", portal: "admin" } as never;
 
 interface Options {
@@ -31,69 +30,68 @@ function build(options: Options = {}) {
   return { service, rows, audits };
 }
 
-const input = { keyId: KEY_ID, keySecret: KEY_SECRET, webhookSecret: WEBHOOK_SECRET, enabled: true };
+const input = { appId: APP_ID, secretKey: SECRET, mode: "sandbox" as const, enabled: true };
 
 afterEach(() => jest.restoreAllMocks());
 
-describe("saving Razorpay keys", () => {
-  it("stores the secrets encrypted, never in clear", async () => {
+describe("saving Cashfree keys", () => {
+  it("stores the secret encrypted, never in clear", async () => {
     const { service, rows, audits } = build();
     await service.save(actor, input);
     const stored = JSON.stringify(rows.get("payments.gateway"));
-    expect(stored).not.toContain(KEY_SECRET);
-    expect(stored).not.toContain(WEBHOOK_SECRET);
+    expect(stored).not.toContain(SECRET);
     expect(stored).toContain("v1:"); // the ciphertext format
-    expect(JSON.stringify(audits)).not.toContain(KEY_SECRET);
-    expect(JSON.stringify(audits)).not.toContain(WEBHOOK_SECRET);
+    expect(JSON.stringify(audits)).not.toContain(SECRET);
     expect(audits[0]).toMatchObject({ action: "payment_gateway.updated" });
   });
 
-  it("reports the settings without ever returning a secret", async () => {
+  it("reports the settings without ever returning the secret", async () => {
     const { service } = build();
     const settings = await service.save(actor, input);
-    expect(settings.razorpay).toMatchObject({ enabled: true, keyId: KEY_ID, mode: "test", hasKeySecret: true, hasWebhookSecret: true, source: "settings", verifiedAt: null });
-    expect(settings.active).toBe("razorpay");
-    expect(settings.webhookUrl).toBe("https://app.agency.test/api/v1/webhooks/payments/razorpay");
-    expect(JSON.stringify(settings)).not.toContain(KEY_SECRET);
-    expect(JSON.stringify(settings)).not.toContain(WEBHOOK_SECRET);
+    expect(settings.cashfree).toMatchObject({ enabled: true, appId: APP_ID, mode: "sandbox", hasSecretKey: true, source: "settings", verifiedAt: null });
+    expect(settings.active).toBe("cashfree");
+    expect(settings.webhookUrl).toBe("https://app.agency.test/api/v1/webhooks/payments/cashfree");
+    expect(JSON.stringify(settings)).not.toContain(SECRET);
   });
 
-  it("keeps the saved secrets when they are left blank on a later save", async () => {
+  it("keeps the saved secret when it is left blank on a later save", async () => {
     const { service } = build();
     await service.save(actor, input);
-    await service.save(actor, { keyId: KEY_ID, keySecret: "", webhookSecret: "", enabled: false });
-    const resolved = await service.razorpay();
+    await service.save(actor, { appId: APP_ID, secretKey: "", mode: "production", enabled: false });
+    const resolved = await service.cashfree();
     expect(resolved).toMatchObject({ enabled: false, source: "settings" });
-    expect(resolved!.client.hasWebhookSecret).toBe(true);
-    expect(resolved!.client.verifyCheckoutSignature("order_A1B2C3D4E5", "pay_A1B2C3D4E5", "0".repeat(64))).toBe(false);
+    expect(resolved!.client.mode).toBe("production");
+    // The kept secret still verifies a webhook signed with it.
+    const body = "{}";
+    const sig = createHmac("sha256", SECRET).update("123" + body).digest("base64");
+    expect(resolved!.client.verifyWebhookSignature(body, "123", sig)).toBe(true);
   });
 
-  it("needs a new secret when the key id changes", async () => {
+  it("needs a new secret when the App ID changes", async () => {
     const { service } = build();
     await service.save(actor, input);
-    await expect(service.save(actor, { keyId: "rzp_live_ZyXwVu987654", keySecret: "" })).rejects.toMatchObject({ status: 400 });
-    await expect(service.save(actor, { keyId: "rzp_live_ZyXwVu987654", keySecret: "a-new-live-secret-1" })).resolves.toBeDefined();
-    const settings = await service.settings();
-    expect(settings.razorpay).toMatchObject({ keyId: "rzp_live_ZyXwVu987654", mode: "live", hasWebhookSecret: false }); // the old webhook secret belonged to the old key
+    await expect(service.save(actor, { appId: "LIVE20000zyxwvu", secretKey: "" })).rejects.toMatchObject({ status: 400 });
+    await expect(service.save(actor, { appId: "LIVE20000zyxwvu", secretKey: "a-new-live-secret-1", mode: "production" })).resolves.toBeDefined();
+    expect((await service.settings()).cashfree).toMatchObject({ appId: "LIVE20000zyxwvu", mode: "production" });
   });
 
-  it("rejects anything that isn't a Razorpay key id, and the first save without a secret", async () => {
+  it("rejects anything that isn't an App ID, and the first save without a secret", async () => {
     const { service } = build();
-    await expect(service.save(actor, { ...input, keyId: "not-a-key" })).rejects.toBeTruthy();
-    await expect(service.save(actor, { ...input, keyId: "rzp_test_" })).rejects.toBeTruthy();
-    await expect(service.save(actor, { keyId: KEY_ID, keySecret: "" })).rejects.toMatchObject({ status: 400 });
+    await expect(service.save(actor, { ...input, appId: "no" })).rejects.toBeTruthy();
+    await expect(service.save(actor, { ...input, appId: "has spaces in it" })).rejects.toBeTruthy();
+    await expect(service.save(actor, { appId: APP_ID, secretKey: "" })).rejects.toMatchObject({ status: 400 });
   });
 });
 
 describe("which gateway is active", () => {
-  it("is Razorpay once connected and enabled", async () => {
+  it("is Cashfree once connected and enabled", async () => {
     const { service } = build();
     await service.save(actor, input);
-    expect(await service.active()).toMatchObject({ name: "razorpay" });
-    expect(await service.activeName()).toBe("razorpay");
+    expect(await service.active()).toMatchObject({ name: "cashfree" });
+    expect(await service.activeName()).toBe("cashfree");
   });
 
-  it("falls back to the test gateway in development when Razorpay is switched off or absent", async () => {
+  it("falls back to the test gateway in development when Cashfree is switched off or absent", async () => {
     const { service } = build();
     expect(await service.activeName()).toBe("mock");
     await service.save(actor, { ...input, enabled: false });
@@ -107,28 +105,28 @@ describe("which gateway is active", () => {
     await service.save(actor, { ...input, enabled: false });
     expect(await service.activeName()).toBeNull();
     await service.save(actor, input);
-    expect(await service.activeName()).toBe("razorpay");
+    expect(await service.activeName()).toBe("cashfree");
   });
 
   it("can be configured from the environment when nothing is saved, but only if the environment selects it", async () => {
-    const keys = { RAZORPAY_KEY_ID: KEY_ID, RAZORPAY_KEY_SECRET: KEY_SECRET, RAZORPAY_WEBHOOK_SECRET: WEBHOOK_SECRET };
-    expect(await build({ env: { ...keys, PAYMENT_GATEWAY: "razorpay" } }).service.activeName()).toBe("razorpay");
-    expect((await build({ env: { ...keys, PAYMENT_GATEWAY: "razorpay" } }).service.settings()).razorpay.source).toBe("env");
+    const keys = { CASHFREE_APP_ID: APP_ID, CASHFREE_SECRET_KEY: SECRET, CASHFREE_MODE: "sandbox" };
+    expect(await build({ env: { ...keys, PAYMENT_GATEWAY: "cashfree" } }).service.activeName()).toBe("cashfree");
+    expect((await build({ env: { ...keys, PAYMENT_GATEWAY: "cashfree" } }).service.settings()).cashfree.source).toBe("env");
     expect(await build({ env: { ...keys, PAYMENT_GATEWAY: "mock" } }).service.activeName()).toBe("mock");
   });
 
   it("prefers keys saved in the dashboard over the environment", async () => {
-    const { service } = build({ env: { RAZORPAY_KEY_ID: "rzp_live_FromEnv123456", RAZORPAY_KEY_SECRET: "env-secret-value-1", PAYMENT_GATEWAY: "razorpay" } });
+    const { service } = build({ env: { CASHFREE_APP_ID: "FromEnv0000app", CASHFREE_SECRET_KEY: "env-secret-value-1", CASHFREE_MODE: "production", PAYMENT_GATEWAY: "cashfree" } });
     await service.save(actor, input);
-    expect((await service.settings()).razorpay).toMatchObject({ keyId: KEY_ID, source: "settings" });
+    expect((await service.settings()).cashfree).toMatchObject({ appId: APP_ID, source: "settings", mode: "sandbox" });
   });
 
   it("treats keys it can no longer decrypt as not connected instead of failing every payment page", async () => {
     const { service, rows } = build();
     await service.save(actor, input);
-    const saved = rows.get("payments.gateway")!.value as { razorpay: { keySecretEnc: string } };
-    saved.razorpay.keySecretEnc = "v1:AAAA:BBBB:CCCC";
-    expect(await service.razorpay()).toBeNull();
+    const saved = rows.get("payments.gateway")!.value as { cashfree: { secretKeyEnc: string } };
+    saved.cashfree.secretKeyEnc = "v1:AAAA:BBBB:CCCC";
+    expect(await service.cashfree()).toBeNull();
     expect(await service.activeName()).toBe("mock");
   });
 });
@@ -136,31 +134,34 @@ describe("which gateway is active", () => {
 describe("testing the connection", () => {
   const reply = (status: number, body: unknown = {}) => jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(body), { status }));
 
-  it("asks Razorpay and records when the keys were last verified", async () => {
+  it("asks Cashfree (sandbox host for sandbox keys) and records when the keys were last verified", async () => {
     const { service } = build();
     await service.save(actor, input);
-    const spy = reply(200, { items: [] });
+    const spy = reply(404, { message: "order not found" }); // right keys, no such order
     const result = await service.test(actor);
-    expect(result).toMatchObject({ ok: true, mode: "test" });
-    expect(String(spy.mock.calls[0]![0])).toBe("https://api.razorpay.com/v1/orders?count=1");
-    expect((await service.settings()).razorpay.verifiedAt).toEqual(expect.any(String));
+    expect(result).toMatchObject({ ok: true, mode: "sandbox" });
+    expect(String(spy.mock.calls[0]![0])).toMatch(/^https:\/\/sandbox\.cashfree\.com\/pg\/orders\//);
+    const headers = (spy.mock.calls[0]![1] as RequestInit).headers as Record<string, string>;
+    expect(headers).toMatchObject({ "x-client-id": APP_ID, "x-client-secret": SECRET });
+    expect((await service.settings()).cashfree.verifiedAt).toEqual(expect.any(String));
   });
 
-  it("tells staff when the webhook secret is still missing", async () => {
+  it("uses the production host for live keys", async () => {
     const { service } = build();
-    await service.save(actor, { keyId: KEY_ID, keySecret: KEY_SECRET });
-    reply(200, { items: [] });
-    expect((await service.test(actor)).message).toMatch(/webhook secret/i);
+    await service.save(actor, { ...input, mode: "production" });
+    const spy = reply(404, {});
+    await service.test(actor);
+    expect(String(spy.mock.calls[0]![0])).toMatch(/^https:\/\/api\.cashfree\.com\/pg\/orders\//);
   });
 
   it("reports wrong keys plainly and does not mark them verified", async () => {
     const { service } = build();
     await service.save(actor, input);
-    reply(401, { error: { description: "Authentication failed" } });
+    reply(401, { message: "authentication Failed" });
     const result = await service.test(actor);
-    expect(result).toMatchObject({ ok: false, mode: "test" });
+    expect(result).toMatchObject({ ok: false, mode: "sandbox" });
     expect(result.message).toMatch(/rejected these keys/);
-    expect((await service.settings()).razorpay.verifiedAt).toBeNull();
+    expect((await service.settings()).cashfree.verifiedAt).toBeNull();
   });
 
   it("asks for keys first when none are saved", async () => {

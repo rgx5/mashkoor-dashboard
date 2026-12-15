@@ -84,12 +84,12 @@ export class AdminToolsService {
 
   private async paymentsStatus(): Promise<IntegrationStatus["payments"]> {
     const settings = await this.gateways.settings();
-    if (settings.active === "razorpay") {
-      const mode = settings.razorpay.mode;
-      return { gateway: "razorpay", mode, note: `Customers pay through Razorpay (${mode} mode). Payments are recorded from its signed webhook${settings.razorpay.hasWebhookSecret ? "" : " — add the webhook secret under Payment gateway so this happens straight away"}.` };
+    if (settings.active === "cashfree") {
+      const mode = settings.cashfree.mode;
+      return { gateway: "cashfree", mode, note: `Customers pay through Cashfree (${mode} mode). Payments are recorded from its signed webhook; make sure the webhook URL under Payment gateway is added in Cashfree.` };
     }
-    if (settings.active === "mock") return { gateway: "mock", mode: null, note: "Test gateway: no real money moves. Connect Razorpay under Payment gateway to accept real payments." };
-    return { gateway: "none", mode: null, note: "Online payment is off. Connect Razorpay under Payment gateway to accept it; until then payments are recorded by hand." };
+    if (settings.active === "mock") return { gateway: "mock", mode: null, note: "Test gateway: no real money moves. Connect Cashfree under Payment gateway to accept real payments." };
+    return { gateway: "none", mode: null, note: "Online payment is off. Connect Cashfree under Payment gateway to accept it; until then payments are recorded by hand." };
   }
 
   // ─── Audit log ────────────────────────────────────────────────────────────
