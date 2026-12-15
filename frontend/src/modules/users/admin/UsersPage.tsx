@@ -12,6 +12,7 @@ import { inputClass } from "@/core/ui/form";
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { useResendInvite, useSetStaffStatus, useStaffUsers, type StaffUser } from "../api";
 import { InviteUserDialog } from "./InviteUserDialog";
+import { confirmAction } from "@/core/ui/ask";
 
 const statusTone = { ACTIVE: "green", INVITED: "amber", DISABLED: "red" } as const;
 
@@ -85,9 +86,9 @@ export function UsersPage() {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => {
+                onClick={async () => {
                   const enable = u.status === "DISABLED";
-                  if (!enable && !window.confirm(`Disable ${u.name}? They will be signed out immediately.`)) return;
+                  if (!enable && !(await confirmAction(`Disable ${u.name}? They will be signed out immediately.`, { confirmLabel: "Disable" }))) return;
                   void run(setStatus.mutateAsync({ id: u.id, enable }), enable ? `${u.name} enabled` : `${u.name} disabled`);
                 }}
               >

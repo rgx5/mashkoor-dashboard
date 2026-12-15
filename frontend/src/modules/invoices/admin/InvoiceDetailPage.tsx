@@ -18,6 +18,7 @@ import { CreditNoteDialog } from "./CreditNoteDialog";
 import { creditNoteTone } from "./CreditNotesPage";
 import { InvoiceRemindersCard } from "./InvoiceRemindersCard";
 import { invoiceTone } from "./InvoicesPage";
+import { askText, confirmAction } from "@/core/ui/ask";
 
 /** The tax as it was issued: who billed whom, from where to where, and how the tax splits. */
 function GstSummaryCard({ gst, total }: { gst: NonNullable<InvoiceDetail["gst"]>; total: number }) {
@@ -209,8 +210,8 @@ export function InvoiceDetailPage() {
               <Button
                 variant="danger"
                 size="sm"
-                onClick={() => {
-                  if (window.confirm(`Cancel invoice ${invoice.refNo}? You can raise a new one afterwards.`)) void withToast(cancel.mutateAsync(invoice.id), "Invoice cancelled");
+                onClick={async () => {
+                  if (await confirmAction(`Cancel invoice ${invoice.refNo}? You can raise a new one afterwards.`, { confirmLabel: "Cancel invoice" })) void withToast(cancel.mutateAsync(invoice.id), "Invoice cancelled");
                 }}
               >
                 Cancel invoice
@@ -350,9 +351,9 @@ export function InvoiceDetailPage() {
                           variant="ghost"
                           size="sm"
                           aria-label="Reject payment"
-                          onClick={() => {
-                            const reason = window.prompt("Why is this payment being rejected?");
-                            if (reason?.trim()) void withToast(reject.mutateAsync({ id: p.id, reason: reason.trim() }), "Payment rejected");
+                          onClick={async () => {
+                            const reason = await askText({ title: "Reject payment", label: "Why is this payment being rejected?", confirmLabel: "Reject payment" });
+                            if (reason) void withToast(reject.mutateAsync({ id: p.id, reason }), "Payment rejected");
                           }}
                         >
                           <X className="h-4 w-4 text-red-600" aria-hidden />

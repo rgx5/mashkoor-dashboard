@@ -9,6 +9,7 @@ import { DataTable, type Column } from "@/core/ui/DataTable";
 import { Badge, Card, PageHeader } from "@/core/ui/layout";
 import { FullPageSpinner } from "@/core/ui/Spinner";
 import { useEndOtherSessions, useEndSession, useEndUserSessions, useMySecurity, useTeamSecurity } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 function Sessions({ sessions }: { sessions: SessionRow[] }) {
   const end = useEndSession();
@@ -80,7 +81,7 @@ function Team() {
         u.id !== me?.id && (
           <div className="flex justify-end gap-1">
             {u.sessions > 0 && (
-              <Button variant="ghost" size="sm" onClick={() => window.confirm(`Sign ${u.name} out everywhere?`) && void withToast(end.mutateAsync(u.id), `${u.name} was signed out`)}>
+              <Button variant="ghost" size="sm" onClick={async () => (await confirmAction(`Sign ${u.name} out everywhere?`)) && void withToast(end.mutateAsync(u.id), `${u.name} was signed out`)}>
                 Sign out
               </Button>
             )}

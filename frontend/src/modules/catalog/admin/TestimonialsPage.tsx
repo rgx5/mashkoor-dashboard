@@ -13,6 +13,7 @@ import { CheckboxField, FormError, SelectField, TextareaField, TextField } from 
 import { EmptyState, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { useCreateTestimonial, useDeleteTestimonial, useTestimonials, useUpdateTestimonial } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof testimonialInputSchema>;
 type FormOut = z.output<typeof testimonialInputSchema>;
@@ -58,7 +59,7 @@ export function TestimonialsPage() {
                 <Button variant="ghost" size="sm" onClick={() => setEditing(t)} aria-label="Edit">
                   <Pencil className="h-4 w-4" aria-hidden />
                 </Button>
-                <Button variant="ghost" size="sm" aria-label="Delete" onClick={() => window.confirm("Delete this testimonial?") && withToast(remove.mutateAsync(t.id), "Testimonial deleted")}>
+                <Button variant="ghost" size="sm" aria-label="Delete" onClick={async () => (await confirmAction("Delete this testimonial?")) && withToast(remove.mutateAsync(t.id), "Testimonial deleted")}>
                   <Trash2 className="h-4 w-4" aria-hidden />
                 </Button>
               </div>

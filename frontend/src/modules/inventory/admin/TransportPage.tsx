@@ -16,6 +16,7 @@ import { CheckboxField, FormError, inputClass, SelectField, TextareaField, TextF
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { useCurrencies } from "@/modules/currencies";
 import { useCreateTransportOption, useDeleteTransportOption, useTransportOptions, useUpdateTransportOption } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof transportOptionInputSchema>;
 type FormOut = z.output<typeof transportOptionInputSchema>;
@@ -81,7 +82,7 @@ export function TransportPage() {
             <Button variant="ghost" size="sm" aria-label={`Edit ${t.vehicleType}`} onClick={() => setEditing(t)}>
               <Pencil className="h-4 w-4" aria-hidden />
             </Button>
-            <Button variant="ghost" size="sm" aria-label={`Delete ${t.vehicleType}`} onClick={() => window.confirm(`Delete ${t.vehicleType}, ${t.fromPlace} to ${t.toPlace}?`) && withToast(remove.mutateAsync(t.id), "Deleted")}>
+            <Button variant="ghost" size="sm" aria-label={`Delete ${t.vehicleType}`} onClick={async () => (await confirmAction(`Delete ${t.vehicleType}, ${t.fromPlace} to ${t.toPlace}?`)) && withToast(remove.mutateAsync(t.id), "Deleted")}>
               <Trash2 className="h-4 w-4 text-red-600" aria-hidden />
             </Button>
           </span>

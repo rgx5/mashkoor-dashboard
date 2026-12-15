@@ -52,6 +52,7 @@ import { itineraryTone } from "./ItinerariesPage";
 import { explainFieldErrors } from "./lineErrors";
 import { PricingCard } from "./PricingCard";
 import { QuoteCurrencyCard } from "./QuoteCurrencyCard";
+import { confirmAction, showCopyValue } from "@/core/ui/ask";
 
 interface FormState {
   title: string;
@@ -618,7 +619,7 @@ function DepositPanel({ itinerary, deposit }: { itinerary: ItineraryDetail; depo
       await navigator.clipboard.writeText(link.url);
       toast.success("Link copied");
     } catch {
-      window.prompt("Copy this link", link.url);
+      void showCopyValue("Copy this link", link.url);
     }
   };
 
@@ -647,7 +648,7 @@ function DepositPanel({ itinerary, deposit }: { itinerary: ItineraryDetail; depo
       ) : (
         <>
           <p className="text-xs text-ink-500">The customer has accepted. Suggested deposit {formatINR(deposit.suggested.amount)} ({deposit.suggested.source === "schedule" ? "the first instalment on the quotation" : "the default percentage of the total"}).</p>
-          <Button className="w-full" onClick={() => setOpen(true)}>
+          <Button className="h-auto w-full py-2 leading-tight whitespace-normal" onClick={() => setOpen(true)}>
             <FileCheck2 className="h-4 w-4" aria-hidden /> {itinerary.status === "ACCEPTED" ? "Create booking and send deposit link" : "Create deposit link"}
           </Button>
         </>
@@ -704,7 +705,7 @@ function ShareActions({ itinerary }: { itinerary: ItineraryDetail }) {
       await navigator.clipboard.writeText(itinerary.shareUrl);
       toast.success("Link copied");
     } catch {
-      window.prompt("Copy this link", itinerary.shareUrl);
+      void showCopyValue("Copy this link", itinerary.shareUrl);
     }
   };
 
@@ -905,8 +906,8 @@ function ActionsBar({ itinerary, onDeleted }: { itinerary: ItineraryDetail; onDe
             variant="ghost"
             size="sm"
             title="Delete — moves it to the archive"
-            onClick={() => {
-              if (window.confirm(`Delete ${itinerary.refNo}? It moves to the archive and its share link stops working. You can restore it any time.`)) void run(async () => { await remove.mutateAsync(itinerary.id); onDeleted(); }, "Moved to the archive");
+            onClick={async () => {
+              if (await confirmAction(`Delete ${itinerary.refNo}? It moves to the archive and its share link stops working. You can restore it any time.`, { confirmLabel: "Delete" })) void run(async () => { await remove.mutateAsync(itinerary.id); onDeleted(); }, "Moved to the archive");
             }}
           >
             <Trash2 className="h-4 w-4 text-red-600" aria-hidden /> Delete

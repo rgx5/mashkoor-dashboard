@@ -17,6 +17,7 @@ import { CustomerPicker } from "@/modules/customers/CustomerPicker";
 import { explainFieldErrors, PricingCard, useItineraries } from "@/modules/itineraries";
 import { fetchInvoicePrefill, useCreateInvoice, useInvoice, useInvoiceGstContext, useInvoicePrefill, useUpdateInvoice } from "../api";
 import { InvoiceGstCard } from "./InvoiceGstCard";
+import { confirmAction } from "@/core/ui/ask";
 
 interface FormState {
   customerId: string;
@@ -131,7 +132,7 @@ export function InvoiceEditorPage() {
 
   /** Pulls a quotation's lines, subject and terms into the invoice. */
   const copyFrom = async (quotationId: string) => {
-    if (form.lines.length > 0 && !window.confirm("Replace the lines you have so far with the quotation's?")) return;
+    if (form.lines.length > 0 && !(await confirmAction("Replace the lines you have so far with the quotation's?", { title: "Replace your lines?", confirmLabel: "Replace", danger: false }))) return;
     try {
       const p = await fetchInvoicePrefill({ quotationId });
       setForm((f) => ({ ...f, itineraryId: p.itineraryId, bookingId: f.bookingId ?? p.bookingId, productType: p.productType, subject: f.subject || (p.subject ?? ""), lines: p.lines, adjustment: p.adjustment, notes: f.notes || (p.notes ?? ""), terms: f.terms || (p.terms ?? "") }));

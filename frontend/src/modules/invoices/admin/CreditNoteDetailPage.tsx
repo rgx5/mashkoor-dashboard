@@ -11,6 +11,7 @@ import { BackLink } from "@/core/ui/misc";
 import { FullPageSpinner } from "@/core/ui/Spinner";
 import { downloadCreditNote, useCancelCreditNote, useCreditNote, useSendCreditNote } from "../creditApi";
 import { creditNoteTone } from "./CreditNotesPage";
+import { confirmAction } from "@/core/ui/ask";
 
 export function CreditNoteDetailPage() {
   const { id = "" } = useParams();
@@ -88,8 +89,8 @@ export function CreditNoteDetailPage() {
               <Button
                 variant="danger"
                 size="sm"
-                onClick={() => {
-                  if (window.confirm(`Cancel credit note ${note.refNo}? Its amount goes back on the invoice.`)) void withToast(cancel.mutateAsync(note.id), "Credit note cancelled");
+                onClick={async () => {
+                  if (await confirmAction(`Cancel credit note ${note.refNo}? Its amount goes back on the invoice.`, { confirmLabel: "Cancel credit note" })) void withToast(cancel.mutateAsync(note.id), "Credit note cancelled");
                 }}
               >
                 Cancel credit note

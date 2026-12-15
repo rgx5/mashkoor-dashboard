@@ -13,6 +13,7 @@ import { Badge, Card } from "@/core/ui/layout";
 import { isGatewayManaged, paymentStatusLabel, paymentStatusTone, paymentTitle } from "./payment-status";
 import { RefundDialog } from "./RefundDialog";
 import { useBookingLinks, useBookingPayments, useCancelPaymentLink, useCreatePaymentLink, useRecordPayment, useRejectPayment, useSendPaymentLink, useVerifyPayment } from "./api";
+import { askText, showCopyValue } from "@/core/ui/ask";
 
 
 /** Money received against one booking: balance due, payment history, and a form to record a new receipt. */
@@ -91,9 +92,9 @@ export function BookingPaymentsPanel({ bookingId }: { bookingId: string }) {
                     variant="ghost"
                     size="sm"
                     aria-label="Reject payment"
-                    onClick={() => {
-                      const reason = window.prompt("Why is this payment being rejected?");
-                      if (reason?.trim()) void withToast(reject.mutateAsync({ id: p.id, reason: reason.trim() }), "Payment rejected");
+                    onClick={async () => {
+                      const reason = await askText({ title: "Reject payment", label: "Why is this payment being rejected?", confirmLabel: "Reject payment" });
+                      if (reason) void withToast(reject.mutateAsync({ id: p.id, reason }), "Payment rejected");
                     }}
                   >
                     <X className="h-4 w-4 text-red-600" aria-hidden />
@@ -127,7 +128,7 @@ function PaymentLinks({ bookingId }: { bookingId: string }) {
       await navigator.clipboard.writeText(url);
       toast.success("Link copied");
     } catch {
-      window.prompt("Copy this link", url);
+      void showCopyValue("Copy this link", url);
     }
   };
   const email = async (id: string) => {

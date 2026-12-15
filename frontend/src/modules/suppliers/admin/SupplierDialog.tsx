@@ -11,6 +11,7 @@ import { Button } from "@/core/ui/Button";
 import { Dialog } from "@/core/ui/Dialog";
 import { FormError, SelectField, TextareaField, TextField } from "@/core/ui/form";
 import { useArchiveSupplier, useCreateSupplier, useSupplier, useUnlinkSupplierName, useUpdateSupplier } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof supplierInputSchema>;
 type FormOut = z.output<typeof supplierInputSchema>;
@@ -38,7 +39,7 @@ function Usage({ id }: { id: string }) {
                   type="button"
                   className="font-semibold text-ink-500 hover:text-red-600"
                   aria-label={`Unlink payments typed as ${name}`}
-                  onClick={() => window.confirm(`Unlink the payments typed as "${name}" from this supplier? No amounts change.`) && void withToast(unlink.mutateAsync({ supplierId: id, name }), "Unlinked")}
+                  onClick={async () => (await confirmAction(`Unlink the payments typed as "${name}" from this supplier? No amounts change.`)) && void withToast(unlink.mutateAsync({ supplierId: id, name }), "Unlinked")}
                 >
                   ×
                 </button>
@@ -69,7 +70,11 @@ export function SupplierDialog({ supplier, name, onClose, onCreated }: { supplie
     setFormError(null);
     try {
       if (supplier) await update.mutateAsync({ id: supplier.id, input: values });
-      else onCreated?.(await create.mutateAsync(values));
+      else {
+        // Save first: written as `onCreated?.(await …)`, the save is skipped when there is no callback.
+        const created = await create.mutateAsync(values);
+        onCreated?.(created);
+      }
       toast.success(supplier ? "Supplier saved" : "Supplier added");
       onClose();
     } catch (error) {
@@ -80,7 +85,7 @@ export function SupplierDialog({ supplier, name, onClose, onCreated }: { supplie
   const toggleArchive = async () => {
     if (!supplier) return;
     const archiving = !supplier.archivedAt;
-    if (archiving && !window.confirm(`Archive ${supplier.name}? Past bookings and entries keep it; it can't be chosen for new ones.`)) return;
+    if (archiving && !(await confirmAction(`Archive ${supplier.name}? Past bookings and entries keep it; it can't be chosen for new ones.`, { confirmLabel: "Archive" }))) return;
     if (await withToast(archive.mutateAsync({ id: supplier.id, archived: archiving }), archiving ? "Supplier archived" : "Supplier restored")) onClose();
   };
 

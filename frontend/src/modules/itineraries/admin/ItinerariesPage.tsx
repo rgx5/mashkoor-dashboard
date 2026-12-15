@@ -11,6 +11,7 @@ import { inputClass } from "@/core/ui/form";
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { SegmentedControl } from "@/core/ui/misc";
 import { useDeleteItinerary, useItineraries, useRestoreItinerary } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 export const itineraryTone = (s: ItineraryStatus) => (s === "ACCEPTED" || s === "CONVERTED" ? "green" : s === "SHARED" ? "plum" : "neutral");
 
@@ -85,7 +86,7 @@ export function ItinerariesPage() {
             size="sm"
             aria-label={`Delete ${i.refNo}`}
             title="Delete — moves it to the archive"
-            onClick={() => window.confirm(`Delete ${i.refNo}? It moves to the archive and its share link stops working. You can restore it any time.`) && void withToast(remove.mutateAsync(i.id), `${i.refNo} moved to the archive`)}
+            onClick={async () => (await confirmAction(`Delete ${i.refNo}? It moves to the archive and its share link stops working. You can restore it any time.`)) && void withToast(remove.mutateAsync(i.id), `${i.refNo} moved to the archive`)}
           >
             <Trash2 className="h-4 w-4 text-red-600" aria-hidden />
           </Button>

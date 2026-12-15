@@ -10,6 +10,7 @@ import { inputClass } from "@/core/ui/form";
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { useDeletePackage, usePackages } from "../api";
 import { PackageFormDialog } from "./PackageFormDialog";
+import { confirmAction } from "@/core/ui/ask";
 
 export function PackagesPage() {
   const [params, setParams] = useSearchParams();
@@ -55,7 +56,7 @@ export function PackagesPage() {
           <Button variant="ghost" size="sm" onClick={() => setEditingId(p.id)} aria-label="Edit">
             <Pencil className="h-4 w-4" aria-hidden />
           </Button>
-          <Button variant="ghost" size="sm" aria-label="Delete" onClick={() => window.confirm(`Delete ${p.title}?`) && withToast(remove.mutateAsync(p.id), "Package deleted")}>
+          <Button variant="ghost" size="sm" aria-label="Delete" onClick={async () => (await confirmAction(`Delete ${p.title}?`)) && withToast(remove.mutateAsync(p.id), "Package deleted")}>
             <Trash2 className="h-4 w-4" aria-hidden />
           </Button>
         </div>

@@ -13,6 +13,7 @@ import { CheckboxField, FormError, TextareaField, TextField } from "@/core/ui/fo
 import { EmptyState, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { useCreateFaq, useDeleteFaq, useFaqs, useUpdateFaq } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof faqInputSchema>;
 type FormOut = z.output<typeof faqInputSchema>;
@@ -58,7 +59,7 @@ export function FaqsPage() {
                     <Button variant="ghost" size="sm" onClick={() => setEditing(f)} aria-label="Edit">
                       <Pencil className="h-4 w-4" aria-hidden />
                     </Button>
-                    <Button variant="ghost" size="sm" aria-label="Delete" onClick={() => window.confirm("Delete this FAQ?") && withToast(remove.mutateAsync(f.id), "FAQ deleted")}>
+                    <Button variant="ghost" size="sm" aria-label="Delete" onClick={async () => (await confirmAction("Delete this FAQ?")) && withToast(remove.mutateAsync(f.id), "FAQ deleted")}>
                       <Trash2 className="h-4 w-4" aria-hidden />
                     </Button>
                   </div>

@@ -15,6 +15,7 @@ import { Dialog } from "@/core/ui/Dialog";
 import { FormError, inputClass, SelectField, TextareaField, TextField } from "@/core/ui/form";
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { useContacts, useCreateContact, useDeleteContact, useMarkContacted, useUpdateContact } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 const typeTone = (t: ContactType) => (t === "SUPPLIER" ? "plum" : t === "AGENT" ? "amber" : "neutral");
 
@@ -80,8 +81,8 @@ export function ContactsPage() {
               variant="ghost"
               size="sm"
               aria-label="Delete"
-              onClick={() => {
-                if (window.confirm(`Delete ${c.name}?`)) void withToast(remove.mutateAsync(c.id), "Contact deleted");
+              onClick={async () => {
+                if (await confirmAction(`Delete ${c.name}?`)) void withToast(remove.mutateAsync(c.id), "Contact deleted");
               }}
             >
               <Trash2 className="h-4 w-4 text-red-600" aria-hidden />

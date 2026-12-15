@@ -10,6 +10,7 @@ import { inputClass } from "@/core/ui/form";
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { usePayments, useRejectPayment, useVerifyPayment } from "../api";
 import { isGatewayManaged, paymentStatusLabel, paymentStatusTone } from "../payment-status";
+import { askText } from "@/core/ui/ask";
 
 export function PaymentsPage() {
   const [params, setParams] = useSearchParams();
@@ -69,9 +70,9 @@ export function PaymentsPage() {
               variant="ghost"
               size="sm"
               aria-label="Reject"
-              onClick={() => {
-                const reason = window.prompt("Why is this payment being rejected?");
-                if (reason?.trim()) void withToast(reject.mutateAsync({ id: p.id, reason: reason.trim() }), "Payment rejected");
+              onClick={async () => {
+                const reason = await askText({ title: "Reject payment", label: "Why is this payment being rejected?", confirmLabel: "Reject payment" });
+                if (reason) void withToast(reject.mutateAsync({ id: p.id, reason }), "Payment rejected");
               }}
             >
               <X className="h-4 w-4 text-red-600" aria-hidden />
