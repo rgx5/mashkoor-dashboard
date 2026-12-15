@@ -1,4 +1,4 @@
-import { itineraryTotal, PRODUCT_TYPE_LABELS, PRODUCT_TYPES, type InvoicePrefill, type ItineraryLine, type ProductType } from "@mashkoor/shared";
+import { itineraryTotal, PRODUCT_TYPE_LABELS, PRODUCT_TYPES, type InvoicePrefill, type ItineraryLine, type ProductType, istYmd } from "@mashkoor/shared";
 import { AlertTriangle, Lock, Save } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
@@ -15,7 +15,9 @@ import { FullPageSpinner } from "@/core/ui/Spinner";
 import { useCurrencies } from "@/modules/currencies";
 import { CustomerPicker } from "@/modules/customers/CustomerPicker";
 import { explainFieldErrors, PricingCard, useItineraries } from "@/modules/itineraries";
-import { fetchInvoicePrefill, useCreateInvoice, useInvoice, useInvoicePrefill, useUpdateInvoice } from "../api";
+import { fetchInvoicePrefill, useCreateInvoice, useInvoice, useInvoiceGstContext, useInvoicePrefill, useUpdateInvoice } from "../api";
+import { InvoiceGstCard } from "./InvoiceGstCard";
+import { confirmAction } from "@/core/ui/ask";
 
 interface FormState {
   customerId: string;
@@ -29,10 +31,15 @@ interface FormState {
   adjustment: number;
   notes: string;
   terms: string;
+  /** A GST state code, or "" to work it out from the customer. */
+  placeOfSupply: string;
+  /** null = the customer's own, as held on their record. */
+  buyerGstin: string | null;
+  buyerAddress: string | null;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
-const empty: FormState = { customerId: "", bookingId: null, itineraryId: null, productType: "HOLIDAY", subject: "", issueDate: today(), dueDate: "", lines: [], adjustment: 0, notes: "", terms: "" };
+const today = () => istYmd();
+const empty: FormState = { customerId: "", bookingId: null, itineraryId: null, productType: "HOLIDAY", subject: "", issueDate: today(), dueDate: "", lines: [], adjustment: 0, notes: "", terms: "", placeOfSupply: "", buyerGstin: null, buyerAddress: null };
 
 const fromPrefill = (p: InvoicePrefill): FormState => ({ ...empty, customerId: p.customer.id, bookingId: p.bookingId, itineraryId: p.itineraryId, productType: p.productType, subject: p.subject ?? "", lines: p.lines, adjustment: p.adjustment, notes: p.notes ?? "", terms: p.terms ?? "" });
 
@@ -78,6 +85,10 @@ export function InvoiceEditorPage() {
         adjustment: existing.adjustment,
         notes: existing.notes ?? "",
         terms: existing.terms ?? "",
+        placeOfSupply: existing.placeOfSupply ?? "",
+        // An invoice from before GST support has no snapshot: leave its customer details to the customer record.
+        buyerGstin: existing.gst ? (existing.gst.buyer.gstin ?? "") : null,
+        buyerAddress: existing.gst ? (existing.gst.buyer.address ?? "") : null,
       });
       setCustomerLabel(`${existing.customer.fullName} · ${existing.customer.refNo}`);
       setBookingLabel(existing.booking.refNo);
@@ -89,6 +100,7 @@ export function InvoiceEditorPage() {
     }
   }, [existing, prefill, loaded]);
 
+  const { data: gstContext } = useInvoiceGstContext(form.customerId);
   const { data: quotations } = useItineraries({ customerId: form.customerId || undefined, template: "false", pageSize: 50 });
 
   if (editing && loadingExisting) return <FullPageSpinner />;
@@ -112,10 +124,15 @@ export function InvoiceEditorPage() {
   const canWrite = !cancelled && ability.can(editing ? "update" : "create", "Invoice");
   const total = itineraryTotal(form.lines, form.adjustment);
   const customerFixed = editing || Boolean(form.bookingId);
+  // Whoever issued the invoice stays on it; a new one is issued by the company as it is now.
+  const seller = existing?.gst ? { name: existing.gst.seller.name, gstin: existing.gst.seller.gstin } : gstContext ? { name: gstContext.sellerName, gstin: gstContext.sellerGstin } : null;
+  const gstFields = { placeOfSupply: form.placeOfSupply || null, buyerGstin: form.buyerGstin, buyerAddress: form.buyerAddress };
+  // Editing an invoice that predates GST support leaves it without a tax split unless the GST fields were filled in.
+  const sendGst = !editing || Boolean(existing?.gst) || form.placeOfSupply !== "" || form.buyerGstin !== null || form.buyerAddress !== null;
 
   /** Pulls a quotation's lines, subject and terms into the invoice. */
   const copyFrom = async (quotationId: string) => {
-    if (form.lines.length > 0 && !window.confirm("Replace the lines you have so far with the quotation's?")) return;
+    if (form.lines.length > 0 && !(await confirmAction("Replace the lines you have so far with the quotation's?", { title: "Replace your lines?", confirmLabel: "Replace", danger: false }))) return;
     try {
       const p = await fetchInvoicePrefill({ quotationId });
       setForm((f) => ({ ...f, itineraryId: p.itineraryId, bookingId: f.bookingId ?? p.bookingId, productType: p.productType, subject: f.subject || (p.subject ?? ""), lines: p.lines, adjustment: p.adjustment, notes: f.notes || (p.notes ?? ""), terms: f.terms || (p.terms ?? "") }));
@@ -133,7 +150,7 @@ export function InvoiceEditorPage() {
       if (id) {
         const saved = await update.mutateAsync({
           id,
-          input: { subject: form.subject, issueDate: form.issueDate, dueDate: form.dueDate, notes: form.notes, terms: form.terms, ...(linesLocked ? {} : { lines: form.lines, adjustment: form.adjustment }) },
+          input: { subject: form.subject, issueDate: form.issueDate, dueDate: form.dueDate, notes: form.notes, terms: form.terms, ...(sendGst ? gstFields : {}), ...(linesLocked ? {} : { lines: form.lines, adjustment: form.adjustment }) },
         });
         toast.success(`Invoice ${saved.refNo} saved`);
         navigate(`/admin/invoices/${saved.id}`);
@@ -150,6 +167,7 @@ export function InvoiceEditorPage() {
           adjustment: form.adjustment,
           notes: form.notes,
           terms: form.terms,
+          ...gstFields,
         });
         toast.success(`Invoice ${created.refNo} created`);
         navigate(`/admin/invoices/${created.id}`, { replace: true });
@@ -246,6 +264,17 @@ export function InvoiceEditorPage() {
             onChange={(changes) => patch(changes)}
             emptyHint="Add the items to bill. Start from a quotation above, or add lines one by one."
           />
+
+          {seller && gstContext && (
+            <InvoiceGstCard
+              seller={seller}
+              buyer={{ gstin: gstContext.buyerGstin, address: gstContext.buyerAddress, state: gstContext.buyerState }}
+              values={{ placeOfSupply: form.placeOfSupply, buyerGstin: form.buyerGstin, buyerAddress: form.buyerAddress }}
+              onChange={(changes) => patch(changes)}
+              lines={form.lines}
+              canEdit={canWrite}
+            />
+          )}
 
           <Card className="grid gap-4 p-5 sm:grid-cols-2">
             <h2 className="text-base font-semibold sm:col-span-2">Notes & terms</h2>

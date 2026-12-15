@@ -17,6 +17,7 @@ import { Badge, Card, EmptyState, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { CHART_COLORS } from "@/modules/reports/charts";
 import { useCreateCurrency, useCurrencies, useCurrencyHistory, useDeleteCurrency, useUpdateCurrency, useUpdateRates } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof currencyInputSchema>;
 type FormOut = z.output<typeof currencyInputSchema>;
@@ -185,7 +186,7 @@ export function CurrenciesPage() {
                                   <Pencil className="h-4 w-4" aria-hidden />
                                 </Button>
                                 {!isBase && (
-                                  <Button variant="ghost" size="sm" aria-label={`Delete ${c.code}`} onClick={() => window.confirm(`Delete ${c.code}? Prices already entered in it keep their numbers.`) && withToast(remove.mutateAsync(c.code), "Currency deleted")}>
+                                  <Button variant="ghost" size="sm" aria-label={`Delete ${c.code}`} onClick={async () => (await confirmAction(`Delete ${c.code}? Prices already entered in it keep their numbers.`)) && withToast(remove.mutateAsync(c.code), "Currency deleted")}>
                                     <Trash2 className="h-4 w-4 text-red-600" aria-hidden />
                                   </Button>
                                 )}

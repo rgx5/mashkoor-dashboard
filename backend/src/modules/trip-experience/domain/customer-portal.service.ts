@@ -138,8 +138,8 @@ export class CustomerPortalService {
 
   // ─── One trip ─────────────────────────────────────────────────────────────
 
+  /** A trip's progress, for whoever can see this booking — the customer, or the B2B partner it was booked for. */
   async timeline(actor: RequestUser, bookingId: string): Promise<TripTimeline> {
-    this.customerId(actor);
     const booking = await this.bookings.findAccessible(actor, bookingId, "read");
     const [summary, documentCount, travelers, updates] = await Promise.all([
       this.payments.summaryForBooking(actor, bookingId),

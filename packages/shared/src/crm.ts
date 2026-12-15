@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LEAD_STAGES, PRODUCT_TYPES, TRIP_TYPES, type LeadStage, type ProductType, type TripType } from "./constants";
+import { isValidGstin, normalizeGstin } from "./gst";
 import { listQuerySchema } from "./pagination";
 import { normalizePhone } from "./phone";
 import { patchOf } from "./patch";
@@ -181,6 +182,14 @@ const optionalDateTime = z
 const count = z.coerce.number().int().min(0).max(999);
 const uuid = z.uuid();
 
+/** A GST number, tidied (upper case, no spaces) and checked; blank is fine. */
+export const optionalGstin = z
+  .string()
+  .optional()
+  .nullable()
+  .transform((v) => normalizeGstin(v) || null)
+  .refine((v) => v === null || isValidGstin(v), "That doesn't look like a valid GSTIN. Check the 15 characters.");
+
 // ─── Customers ──────────────────────────────────────────────────────────────
 
 export const customerInputSchema = z.object({
@@ -194,6 +203,9 @@ export const customerInputSchema = z.object({
   city: optionalText(80),
   state: optionalText(80),
   country: z.string().trim().max(2).default("IN"),
+  /** GST number, for a tax invoice to a registered business. */
+  gstin: optionalGstin,
+  billingAddress: optionalText(400),
   tags: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
   source: z.enum(LEAD_SOURCES).default("OTHER"),
   ownerId: uuid.nullable().optional(),
@@ -496,6 +508,8 @@ export interface CustomerDetail extends CustomerRow {
   preferredChannel: (typeof CONTACT_CHANNELS)[number];
   state: string | null;
   country: string;
+  gstin: string | null;
+  billingAddress: string | null;
   notes: string | null;
   travelers: Traveler[];
   updatedAt: string;

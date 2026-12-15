@@ -5,7 +5,7 @@ import { cn } from "./cn";
 
 export function Tabs<T extends string>({ tabs, value, onChange, className }: { tabs: { value: T; label: string; count?: number }[]; value: T; onChange: (value: T) => void; className?: string }) {
   return (
-    <div role="tablist" className={cn("flex gap-1 overflow-x-auto border-b border-line", className)}>
+    <div role="tablist" className={cn("flex gap-1 overflow-x-auto overflow-y-hidden border-b border-line", className)}>
       {tabs.map((tab) => (
         <button
           key={tab.value}

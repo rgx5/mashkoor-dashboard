@@ -64,23 +64,24 @@ model User {
   refreshTokens RefreshToken[]
   tokens        UserToken[]
 
-  ownedCustomers     Customer[]        @relation("CustomerOwner")
-  ownedLeads         Lead[]            @relation("LeadOwner")
-  accountantLeads    Lead[]            @relation("LeadAccountant")
-  ownedEnquiries     Enquiry[]         @relation("EnquiryOwner")
-  activities         Activity[]        @relation("ActivityAuthor")
-  assignedTasks      Task[]            @relation("TaskAssignee")
-  createdTasks       Task[]            @relation("TaskCreator")
-  ownedBookings      Booking[]         @relation("BookingOwner")
-  ownedItineraries   Itinerary[]       @relation("ItineraryOwner")
-  managedItineraries Itinerary[]       @relation("ItineraryManager")
-  financeEntries     FinanceEntry[]    @relation("FinanceRecorder")
+  ownedCustomers     Customer[]             @relation("CustomerOwner")
+  ownedLeads         Lead[]                 @relation("LeadOwner")
+  accountantLeads    Lead[]                 @relation("LeadAccountant")
+  ownedEnquiries     Enquiry[]              @relation("EnquiryOwner")
+  activities         Activity[]             @relation("ActivityAuthor")
+  assignedTasks      Task[]                 @relation("TaskAssignee")
+  createdTasks       Task[]                 @relation("TaskCreator")
+  ownedBookings      Booking[]              @relation("BookingOwner")
+  ownedItineraries   Itinerary[]            @relation("ItineraryOwner")
+  managedItineraries Itinerary[]            @relation("ItineraryManager")
+  financeEntries     FinanceEntry[]         @relation("FinanceRecorder")
   /// The dashboard areas a super admin has switched on for this staff member. Empty = dashboard home only.
-  featureAccess      String[]          @default([])
-  tripUpdates        TripUpdate[]      @relation("TripUpdateAuthor")
-  uploadedDocuments  BookingDocument[] @relation("DocumentUploader")
-  createdContacts    Contact[]         @relation("ContactCreator")
-  partner            Partner?          @relation(fields: [partnerId], references: [id], onDelete: SetNull)
+  featureAccess      String[]               @default([])
+  tripUpdates        TripUpdate[]           @relation("TripUpdateAuthor")
+  uploadedDocuments  BookingDocument[]      @relation("DocumentUploader")
+  assignedVisaCases  VisaCase[]             @relation("VisaCaseAssignee")
+  createdContacts    Contact[]              @relation("ContactCreator")
+  partner            Partner?               @relation(fields: [partnerId], references: [id], onDelete: SetNull)
 
   @@index([type, status])
   @@index([partnerId])
@@ -172,6 +173,10 @@ model Customer {
   city               String?
   state              String?
   country            String         @default("IN")
+  /// The customer's GST number, for tax invoices to a registered business.
+  gstin              String?
+  /// Address printed on the customer's invoices.
+  billingAddress     String?
   tags               String[]       @default([])
   source             LeadSource     @default(OTHER)
   /// Set for customers created by a B2B partner.
@@ -195,6 +200,7 @@ model Customer {
   bookings          Booking[]
   itineraries       Itinerary[]
   invoices          Invoice[]
+  creditNotes       CreditNote[]
   forexTransactions ForexTransaction[]
 
   @@index([phone])
@@ -241,9 +247,53 @@ model Traveler {
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
 
-  bookings Booking[] @relation("BookingTravelers")
+  bookings  Booking[]  @relation("BookingTravelers")
+  visaCases VisaCase[]
+  documents      TravellerDocument[]
+  checklistItems DocumentChecklistItem[]
 
   @@index([customerId])
+}
+
+// ─── Visa & document tracking ────────────────────────────────────────────────
+
+enum VisaStatus {
+  NOT_STARTED
+  DOCS_PENDING
+  SUBMITTED
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+/// One visa application for one traveller on one booking. Supporting files are attached to the booking
+/// (BookingDocument, kind VISA); this record tracks the checklist and the application's progress.
+model VisaCase {
+  id              String     @id @default(uuid(7)) @db.Uuid
+  bookingId       String     @db.Uuid
+  booking         Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  travelerId      String     @db.Uuid
+  traveler        Traveler   @relation(fields: [travelerId], references: [id], onDelete: Cascade)
+  country         String
+  visaType        String?
+  status          VisaStatus @default(NOT_STARTED)
+  /// [{ label, received }] — a simple checklist until each item needs its own file link.
+  checklist       Json       @default("[]")
+  referenceNumber String?
+  submittedAt     DateTime?
+  decisionAt      DateTime?
+  expiryDate      DateTime?  @db.Date
+  rejectionReason String?
+  notes           String?
+  assignedToId    String?    @db.Uuid
+  assignedTo      User?      @relation("VisaCaseAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  createdById     String?    @db.Uuid
+
+  @@index([bookingId])
+  @@index([travelerId])
+  @@index([status, assignedToId])
 }
 
 // ─── CRM · Leads (M02) ───────────────────────────────────────────────────────
@@ -342,11 +392,11 @@ model Lead {
   updatedAt            DateTime     @updatedAt
   createdById          String?      @db.Uuid
 
-  activities  Activity[]
-  tasks       Task[]
-  bookings    Booking[]
-  itineraries Itinerary[]
-  invoices    Invoice[]
+  activities    Activity[]
+  tasks         Task[]
+  bookings      Booking[]
+  itineraries   Itinerary[]
+  invoices      Invoice[]
 
   @@index([stage, ownerId])
   @@index([accountantId])
@@ -354,6 +404,8 @@ model Lead {
   @@index([customerId])
   @@index([nextFollowUpAt])
   @@index([createdAt])
+  @@index([stage, priority, nextFollowUpAt, createdAt(sort: Desc)])
+  @@index([stage, stageChangedAt])
 }
 
 // ─── CRM · Activities & tasks (M03) ──────────────────────────────────────────
@@ -457,6 +509,83 @@ model InboundEvent {
 
   @@unique([channel, externalId])
   @@index([status, createdAt])
+}
+
+enum AutomationTrigger {
+  SCHEDULE
+  MANUAL
+  PREVIEW
+}
+
+enum AutomationRunStatus {
+  RUNNING
+  DONE
+  FAILED
+}
+
+enum AutomationOutcome {
+  SENT
+  TASK
+  SKIPPED
+  FAILED
+  /// Preview only: what a real run would have done.
+  WOULD_ACT
+}
+
+/// One built-in automation: whether it is switched on, and its options. Everything starts off.
+model AutomationRule {
+  key         String    @id
+  enabled     Boolean   @default(false)
+  config      Json      @default("{}")
+  lastRunAt   DateTime?
+  lastSummary String?
+  updatedAt   DateTime  @updatedAt
+  updatedById String?   @db.Uuid
+}
+
+/// Every time a rule ran: by the scheduler, by hand, or as a preview that changes nothing.
+model AutomationRun {
+  id          String              @id @default(uuid(7)) @db.Uuid
+  ruleKey     String
+  trigger     AutomationTrigger
+  status      AutomationRunStatus @default(RUNNING)
+  startedAt   DateTime            @default(now())
+  finishedAt  DateTime?
+  considered  Int                 @default(0)
+  acted       Int                 @default(0)
+  skipped     Int                 @default(0)
+  failed      Int                 @default(0)
+  note        String?
+  error       String?
+  startedById String?             @db.Uuid
+
+  actions AutomationAction[]
+
+  @@index([ruleKey, startedAt])
+  @@index([startedAt])
+}
+
+/// What a rule did (or, in a preview, would do) to one record, and why. `dedupeKey` is how a rule remembers it already acted.
+model AutomationAction {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  runId       String            @db.Uuid
+  run         AutomationRun     @relation(fields: [runId], references: [id], onDelete: Cascade)
+  ruleKey     String
+  outcome     AutomationOutcome
+  entityType  String
+  entityId    String
+  /// "QT-12 · Asha Patil", for reading the log without opening anything.
+  label       String
+  detail      String?
+  dedupeKey   String?
+  /// Set when a customer was contacted, for the one-message-a-day limit.
+  customerKey String?
+  at          DateTime          @default(now())
+
+  @@index([ruleKey, dedupeKey])
+  @@index([customerKey, at])
+  @@index([ruleKey, at])
+  @@index([runId])
 }
 
 // ─── Catalog (M04) ───────────────────────────────────────────────────────────
@@ -662,7 +791,7 @@ model RatePeriod {
   @@index([roomTypeId, startDate, endDate])
 }
 
-/// A block of seats Mashkoor has bought on a flight, resold to customers. Same guarded-update
+/// A block of seats the company has bought on a flight, resold to customers. Same guarded-update
 /// pattern as RatePeriod protects `bookedSeats`.
 model FlightSeatBlock {
   id           String     @id @default(uuid(7)) @db.Uuid
@@ -792,7 +921,7 @@ model Booking {
   owner               User?         @relation("BookingOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   cancelledAt         DateTime?
   cancelReason        String?
-  /// A partner asked to cancel a booking Mashkoor has already started on; ops decide.
+  /// A partner asked to cancel a booking the company has already started on; ops decide.
   cancelRequestedAt   DateTime?
   cancelRequestReason String?
   createdAt           DateTime      @default(now())
@@ -807,11 +936,15 @@ model Booking {
   financeEntries FinanceEntry[]
   updates        TripUpdate[]
   documents      BookingDocument[]
+  visaCases      VisaCase[]
+  documentChecklist DocumentChecklist?
+  uploadLink        DocumentUploadLink?
 
   @@index([status, ownerId])
   @@index([customerId])
   @@index([partnerId])
   @@index([createdAt])
+  @@index([travelFrom])
 }
 
 model BookingItem {
@@ -828,6 +961,10 @@ model BookingItem {
   ratePeriod         RatePeriod?       @relation(fields: [ratePeriodId], references: [id], onDelete: SetNull)
   packageDepartureId String?           @db.Uuid
   packageDeparture   PackageDeparture? @relation(fields: [packageDepartureId], references: [id], onDelete: SetNull)
+  /// Who it was bought from, and their confirmation or ticket number. Never shown to agencies or customers.
+  supplierId         String?           @db.Uuid
+  supplier           Supplier?         @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  confirmationNo     String?
   /// Whether this item's seats/rooms are currently reserved against the linked inventory. Reserving and releasing flip
   /// it, so cancelling, failing or reopening a booking can never release (or reserve) the same units twice.
   held               Boolean           @default(true)
@@ -839,6 +976,7 @@ model BookingItem {
   createdAt          DateTime          @default(now())
 
   @@index([bookingId])
+  @@index([supplierId])
 }
 
 // ─── Partners & KYC (M08) ────────────────────────────────────────────────────
@@ -864,7 +1002,7 @@ model Partner {
   /// [{ name, url }] — simple links until a document upload pipeline exists.
   kycDocuments   Json          @default("[]")
   status         PartnerStatus @default(PENDING)
-  /// What the agency tells Mashkoor (visible in both portals).
+  /// What the partner agency tells us (visible in both portals).
   notes          String?
   /// Staff-only remarks about the agency — never sent to the B2B portal.
   internalNotes  String?
@@ -966,7 +1104,12 @@ model Payment {
   /// Set when the money arrived through a payment link / the gateway.
   paymentLinkId String?          @db.Uuid
   paymentLink   PaymentLink?     @relation(fields: [paymentLinkId], references: [id], onDelete: SetNull)
+  /// The gateway's own id: `pay_…` for a payment taken online, `rfnd_…` for a refund sent back through it.
   gatewayRef    String?
+  /// For a refund: the payment it returns money from. It lets the refundable amount be worked out, and stops a payment being refunded twice over.
+  refundOfId    String?          @db.Uuid
+  refundOf      Payment?         @relation("PaymentRefunds", fields: [refundOfId], references: [id], onDelete: Restrict)
+  refunds       Payment[]        @relation("PaymentRefunds")
   /// The invoice this payment was recorded against, when the accountant picked one.
   invoiceId     String?          @db.Uuid
   invoice       Invoice?         @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
@@ -976,6 +1119,11 @@ model Payment {
   @@index([bookingId, createdAt])
   @@index([invoiceId])
   @@index([status])
+  @@index([refundOfId])
+  /// The two long ones answer "what has been collected" from the index alone.
+  @@index([bookingId, status, direction, amount])
+  @@index([invoiceId, status, direction, amount])
+  @@index([createdAt])
 }
 
 // ─── Payment links (M11) ─────────────────────────────────────────────────────
@@ -999,6 +1147,8 @@ model PaymentLink {
   expiresAt      DateTime
   note           String?
   gatewayOrderId String?           @unique
+  /// Set when the link is the deposit for an accepted proposal, so the proposal page can offer it.
+  itineraryId    String?           @db.Uuid
   paidAt         DateTime?
   createdById    String?           @db.Uuid
   createdAt      DateTime          @default(now())
@@ -1006,6 +1156,7 @@ model PaymentLink {
   payments Payment[]
 
   @@index([bookingId, status])
+  @@index([itineraryId])
 }
 
 // ─── Notifications (M12) ─────────────────────────────────────────────────────
@@ -1042,6 +1193,18 @@ model NotificationLog {
 }
 
 // ─── Itineraries (M10) ───────────────────────────────────────────────────────
+
+/// One visit to a shared proposal, for "viewed N times, last…" on the staff side. No IP is kept.
+model ItineraryView {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  itineraryId String    @db.Uuid
+  itinerary   Itinerary @relation(fields: [itineraryId], references: [id], onDelete: Cascade)
+  at          DateTime  @default(now())
+  /// "Mobile · Chrome", from the browser's own description.
+  device      String?
+
+  @@index([itineraryId, at])
+}
 
 enum ItineraryStatus {
   DRAFT
@@ -1108,6 +1271,17 @@ model Itinerary {
   lastViewedAt          DateTime?
   acceptedAt            DateTime?
   acceptedBy            String?
+  /// Where the acceptance came from, kept as the record of it.
+  acceptedIp            String?
+  acceptedDevice        String?
+  /// The customer turned the proposal down from the link; cleared when staff share it again.
+  declinedAt            DateTime?
+  declineReason         String?
+  /// Show a price against every item, or one package price.
+  showBreakup           Boolean         @default(true)
+  /// When the owner was last told the customer opened it, so a return visit alerts at most once a day.
+  lastViewAlertAt       DateTime?
+  views                 ItineraryView[]
   /// The customer asked for changes from their portal; cleared when staff share the plan again.
   changesRequestedAt    DateTime?
   changesRequestNote    String?
@@ -1120,6 +1294,7 @@ model Itinerary {
   @@index([customerId])
   @@index([leadId])
   @@index([isTemplate])
+  @@index([leadId, updatedAt])
 }
 
 // ─── Enquiries & invoices (sales hand-off flow) ──────────────────────────────
@@ -1154,6 +1329,7 @@ model Enquiry {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
+
   @@index([status, ownerId])
   @@index([phone])
   @@index([createdAt])
@@ -1167,40 +1343,84 @@ enum InvoiceStatus {
 /// A concise, structured bill raised by the accountant from an accepted quotation. What has been paid is never
 /// stored here — it is the sum of the verified payments recorded against the invoice.
 model Invoice {
-  id          String        @id @default(uuid(7)) @db.Uuid
-  refNo       String        @unique
-  status      InvoiceStatus @default(ISSUED)
-  bookingId   String        @db.Uuid
-  booking     Booking       @relation(fields: [bookingId], references: [id])
-  customerId  String        @db.Uuid
-  customer    Customer      @relation(fields: [customerId], references: [id])
-  leadId      String?       @db.Uuid
-  lead        Lead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
-  itineraryId String?       @db.Uuid
-  issueDate   DateTime      @default(now()) @db.Date
-  dueDate     DateTime?     @db.Date
+  id            String        @id @default(uuid(7)) @db.Uuid
+  refNo         String        @unique
+  status        InvoiceStatus @default(ISSUED)
+  bookingId     String        @db.Uuid
+  booking       Booking       @relation(fields: [bookingId], references: [id])
+  customerId    String        @db.Uuid
+  customer      Customer      @relation(fields: [customerId], references: [id])
+  leadId        String?       @db.Uuid
+  lead          Lead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  itineraryId   String?       @db.Uuid
+  issueDate     DateTime      @default(now()) @db.Date
+  dueDate       DateTime?     @db.Date
   /// Snapshot of the quotation lines: [{ description, quantity, unitPrice }].
-  lines       Json          @default("[]")
+  lines         Json          @default("[]")
   /// Added to (or taken off) the total of the lines.
-  adjustment  Int           @default(0)
-  total       Int
+  adjustment    Int           @default(0)
+  total         Int
   /// What the invoice is for, printed under the customer's name — "Umrah, 7 nights", say.
-  subject     String?
-  notes       String?
+  subject       String?
+  notes         String?
   /// Payment terms and conditions printed at the foot of the invoice.
-  terms       String?
+  terms         String?
+  /// GST state code of the place of supply (the first two digits of a GSTIN).
+  placeOfSupply String?
+  /// GST snapshot taken when the invoice was issued: seller, buyer, place of supply and the tax split. Null on invoices from before GST support.
+  gst           Json?
   /// True when the invoice was written from scratch and a booking was created behind it to carry its payments.
   /// Editing such an invoice keeps that booking's items and total in step.
-  ownsBooking Boolean       @default(false)
-  sentAt      DateTime?
-  cancelledAt DateTime?
-  createdById String?       @db.Uuid
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  ownsBooking   Boolean       @default(false)
+  sentAt        DateTime?
+  cancelledAt   DateTime?
+  createdById   String?       @db.Uuid
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
 
-  payments Payment[]
+  payments    Payment[]
+  creditNotes CreditNote[]
 
   @@index([bookingId])
+  @@index([customerId])
+  @@index([status, createdAt])
+  @@index([status, dueDate])
+}
+
+enum CreditNoteStatus {
+  ISSUED
+  CANCELLED
+}
+
+/// Takes part or all of an issued invoice back: a price cut, a cancelled service or a correction. The invoice itself is never edited
+/// once money is against it; the credit note carries the change, with the GST reversed at the invoice's own rates.
+model CreditNote {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  refNo          String           @unique
+  status         CreditNoteStatus @default(ISSUED)
+  invoiceId      String           @db.Uuid
+  invoice        Invoice          @relation(fields: [invoiceId], references: [id])
+  customerId     String           @db.Uuid
+  customer       Customer         @relation(fields: [customerId], references: [id])
+  issueDate      DateTime         @default(now()) @db.Date
+  /// Why it was issued; printed on the credit note.
+  reason         String
+  /// The lines credited: [{ lineIndex, description, quantity, unitPrice, taxPercent, sac }] — lineIndex points at the invoice line.
+  lines          Json             @default("[]")
+  adjustment     Int              @default(0)
+  /// What is taken off the invoice, tax included.
+  total          Int
+  /// Same shape as Invoice.gst, reversed from the invoice's seller, buyer and place of supply.
+  gst            Json?
+  /// How much this took off the booking's total, so cancelling it puts back exactly that.
+  bookingReduced Int              @default(0)
+  sentAt         DateTime?
+  cancelledAt    DateTime?
+  createdById    String?          @db.Uuid
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([invoiceId])
   @@index([customerId])
   @@index([status, createdAt])
 }
@@ -1377,6 +1597,9 @@ model FinanceEntry {
   method       PaymentMethod
   /// Who was paid, or who paid us: a supplier, a landlord, an employee.
   party        String?
+  /// The supplier record behind `party`, when one has been chosen or matched. The typed name stays as written.
+  supplierId   String?          @db.Uuid
+  supplier     Supplier?        @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   bookingId    String?          @db.Uuid
   booking      Booking?         @relation(fields: [bookingId], references: [id], onDelete: SetNull)
   reference    String?
@@ -1396,11 +1619,12 @@ model FinanceEntry {
   @@index([entryDate])
   @@index([bookingId])
   @@index([category])
+  @@index([supplierId])
 }
 
 // ─── Transport inventory ─────────────────────────────────────────────────────
 
-/// A vehicle on a route that Mashkoor can quote: "Hyundai H1, Jeddah airport to Makkah, 7 seats, one vehicle for ₹X".
+/// A vehicle on a route that the company can quote: "Hyundai H1, Jeddah airport to Makkah, 7 seats, one vehicle for ₹X".
 /// A price list, not a stock count — there is no availability to reserve against.
 model TransportOption {
   id            String   @id @default(uuid(7)) @db.Uuid
@@ -1511,4 +1735,142 @@ model ForexPurchase {
 
   @@index([currency])
   @@index([purchaseDate])
+}
+
+enum SupplierType {
+  HOTEL
+  AIRLINE
+  DMC
+  TRANSPORT
+  VISA
+  INSURANCE
+  OTHER
+}
+
+/// Who trips are bought from. Archived, never deleted: old bookings and entries keep pointing at it.
+model Supplier {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  refNo            String       @unique
+  name             String
+  /// The name with case and extra spaces ignored, so one supplier can't be entered twice.
+  nameKey          String       @unique
+  type             SupplierType @default(OTHER)
+  contactName      String?
+  phone            String?
+  email            String?
+  city             String?
+  gstin            String?
+  pan              String?
+  paymentTermsDays Int?
+  notes            String?
+  archivedAt       DateTime?
+  createdById      String?      @db.Uuid
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  bookingItems   BookingItem[]
+  financeEntries FinanceEntry[]
+
+  @@index([archivedAt, name])
+}
+
+// ─── Traveller documents ─────────────────────────────────────────────────────
+
+enum TravellerDocumentKind {
+  PASSPORT
+  PHOTO
+  PAN
+  VACCINATION
+  RELATIONSHIP_PROOF
+  VISA
+  OTHER
+}
+
+enum DocumentReviewStatus {
+  UPLOADED
+  APPROVED
+  REJECTED
+}
+
+/// A file that belongs to a person, reused across trips. Bytes live in StorageService (encrypted on disk).
+model TravellerDocument {
+  id           String                @id @default(uuid(7)) @db.Uuid
+  travelerId   String                @db.Uuid
+  traveler     Traveler              @relation(fields: [travelerId], references: [id], onDelete: Cascade)
+  kind         TravellerDocumentKind
+  label        String
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String                @unique
+  sha256       String
+  expiresOn    DateTime?             @db.Date
+  status       DocumentReviewStatus  @default(UPLOADED)
+  rejectReason String?
+  uploadedById String?               @db.Uuid
+  reviewedById String?               @db.Uuid
+  reviewedAt   DateTime?
+  createdAt    DateTime              @default(now())
+
+  items DocumentChecklistItem[]
+
+  @@index([travelerId, kind])
+}
+
+/// What a booking still needs from its travellers.
+model DocumentChecklist {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  bookingId    String    @unique @db.Uuid
+  booking      Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  templateName String?
+  dueDate      DateTime? @db.Date
+  createdById  String?   @db.Uuid
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  items DocumentChecklistItem[]
+}
+
+model DocumentChecklistItem {
+  id          String                @id @default(uuid(7)) @db.Uuid
+  checklistId String                @db.Uuid
+  checklist   DocumentChecklist     @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  travelerId  String                @db.Uuid
+  traveler    Traveler              @relation(fields: [travelerId], references: [id], onDelete: Cascade)
+  kind        TravellerDocumentKind
+  label       String
+  required    Boolean               @default(true)
+  documentId  String?               @db.Uuid
+  document    TravellerDocument?    @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  createdAt   DateTime              @default(now())
+
+  @@unique([checklistId, travelerId, kind, label])
+  @@index([documentId])
+}
+
+enum UploadVerifyMode {
+  EMAIL
+  PIN
+}
+
+/// The one link a customer uses to send documents for a booking. The link itself is kept encrypted (so staff can resend it);
+/// lookups use its hash. Opening it asks for a code or PIN first, and it only ever accepts uploads.
+model DocumentUploadLink {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  bookingId      String           @unique @db.Uuid
+  booking        Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  tokenHash      String           @unique
+  tokenEnc       String
+  verifyMode     UploadVerifyMode @default(EMAIL)
+  pinHash        String?
+  codeHash       String?
+  codeExpiresAt  DateTime?
+  codeSentAt     DateTime?
+  failedAttempts Int              @default(0)
+  lockedUntil    DateTime?
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  lastUsedAt     DateTime?
+  createdById    String?          @db.Uuid
+  createdAt      DateTime         @default(now())
 }

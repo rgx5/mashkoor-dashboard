@@ -37,13 +37,16 @@ import { InventoryAvailabilityService } from "../../inventory/domain/inventory-a
 import { PaymentsService } from "../../payments/domain/payments.service";
 import { PricingService } from "../../pricing/domain/pricing.service";
 import { WalletService } from "../../wallet/domain/wallet.service";
+import { ITEM_ORDER } from "./item-order";
 
 const include = {
   customer: { select: { id: true, refNo: true, fullName: true, phone: true } },
   lead: { select: { id: true, refNo: true } },
   owner: userRefSelect,
   items: {
+    orderBy: ITEM_ORDER,
     include: {
+      supplier: { select: { id: true, name: true } },
       package: { select: { id: true, refCode: true, title: true } },
       flightSeatBlock: { select: { id: true, airline: true, flightNumber: true, origin: true, destination: true, departureAt: true } },
       ratePeriod: { select: { id: true, startDate: true, endDate: true, roomType: { select: { id: true, name: true, hotel: { select: { id: true, name: true, city: true } } } } } },
@@ -76,7 +79,8 @@ const toRow = (b: BookingWithRefs, canSeeCost: boolean): BookingRow => ({
   createdAt: toIso(b.createdAt)!,
 });
 
-const toDetail = (b: BookingWithRefs, canSeeCost: boolean): BookingDetail => ({
+/** Suppliers and confirmation numbers go only to staff whose role sees supplier records: never to agencies or customers. */
+const toDetail = (b: BookingWithRefs, canSeeCost: boolean, canSeeSupplier: boolean): BookingDetail => ({
   ...toRow(b, canSeeCost),
   notes: b.notes,
   cancellationFee: b.cancellationFee,
@@ -89,17 +93,20 @@ const toDetail = (b: BookingWithRefs, canSeeCost: boolean): BookingDetail => ({
     description: i.description,
     quantity: i.quantity,
     costPrice: canSeeCost ? i.costPrice : null,
+    noSupplierCost: canSeeCost && (i.meta as { noSupplierCost?: boolean } | null)?.noSupplierCost === true,
     sellPrice: i.sellPrice,
     package: i.package,
     flightSeatBlock: i.flightSeatBlock ? { ...i.flightSeatBlock, departureAt: toIso(i.flightSeatBlock.departureAt)! } : null,
     ratePeriod: i.ratePeriod ? { id: i.ratePeriod.id, startDate: toDateOnly(i.ratePeriod.startDate)!, endDate: toDateOnly(i.ratePeriod.endDate)!, roomType: i.ratePeriod.roomType } : null,
     partnerQuoted: (i.meta as { partnerQuoted?: boolean } | null)?.partnerQuoted === true,
+    supplier: canSeeSupplier ? i.supplier : null,
+    confirmationNo: canSeeSupplier ? i.confirmationNo : null,
   })),
   travelers: b.travelers,
   updatedAt: toIso(b.updatedAt)!,
 });
 
-/** Statuses before Mashkoor has started work: items and the discount can still change, a partner can cancel outright. */
+/** Statuses before the company has started work: items and the discount can still change, a partner can cancel outright. */
 const PRE_PROGRESS: readonly BookingStatus[] = ["INQUIRY", "QUOTE", "PENDING_PAYMENT", "PENDING_APPROVAL"];
 const CLOSED: readonly BookingStatus[] = ["CANCELLED", "FAILED", "COMPLETED"];
 /**
@@ -112,6 +119,15 @@ const SALES_TRANSITIONS: Partial<Record<BookingStatus, readonly BookingStatus[]>
   QUOTE: ["INQUIRY", "PENDING_PAYMENT", "CANCELLED"],
 };
 const CSV_EXPORT_CAP = 20_000;
+
+/**
+ * Set when the items come from a quotation the system is converting: their prices and costs are already agreed, so they
+ * are taken as they stand, whoever presses the button. `surcharge` is added as its own item that needs no supplier cost.
+ */
+export interface FromQuotation {
+  quoted: true;
+  surcharge: number;
+}
 
 /** M07 · Bookings — register, wizard, status workflow, cancellation with inventory release. */
 @Injectable()
@@ -175,7 +191,7 @@ export class BookingsService {
     const ability = this.abilities.forUser(actor);
     const booking = await this.findAccessible(actor, id, "read");
     const full = await this.prisma.booking.findUniqueOrThrow({ where: { id: booking.id }, include });
-    return toDetail(full, ability.can("manage", "Booking"));
+    return toDetail(full, ability.can("manage", "Booking"), ability.can("read", "Supplier"));
   }
 
   /** CSV export of the register, respecting the same filters and cost visibility as `list()`. Every page is exported. */
@@ -194,8 +210,8 @@ export class BookingsService {
 
   // ─── Commands ─────────────────────────────────────────────────────────────
 
-  async create(actor: RequestUser, input: BookingData): Promise<BookingDetail> {
-    const booking = await this.prisma.$transaction((tx) => this.createRecord(actor, input, tx));
+  async create(actor: RequestUser, input: BookingData, from?: FromQuotation): Promise<BookingDetail> {
+    const booking = await this.prisma.$transaction((tx) => this.createRecord(actor, input, tx, from));
     return this.get(actor, booking.id);
   }
 
@@ -203,7 +219,7 @@ export class BookingsService {
    * Creates the booking inside the caller's transaction, so a flow that must be all-or-nothing (turning a quotation
    * into a booking) can do its own bookkeeping in the same transaction. Returns the raw row; read the detail after commit.
    */
-  async createRecord(actor: RequestUser, input: BookingData, tx: Prisma.TransactionClient): Promise<Booking> {
+  async createRecord(actor: RequestUser, input: BookingData, tx: Prisma.TransactionClient, from?: FromQuotation): Promise<Booking> {
     const ability = this.abilities.forUser(actor);
     const manager = ability.can("manage", "Booking");
     if (input.ownerId && input.ownerId !== actor.id && !manager) throw AppError.forbidden("Only managers can assign bookings to other people");
@@ -218,7 +234,10 @@ export class BookingsService {
     }
     if (input.travelerIds.length) await this.assertTravelersBelong(input.customerId, input.travelerIds);
 
-    const priced = await Promise.all(input.items.map((item) => this.priceItem(item, input.productType, "B2C", manager)));
+    const priced: (BookingData["items"][number] & { meta?: Prisma.InputJsonValue })[] = from
+      ? [...input.items]
+      : await Promise.all(input.items.map((item) => this.priceItem(item, input.productType, "B2C", manager)));
+    if (from && from.surcharge > 0) priced.push({ type: "OTHER", description: "Quotation adjustment", quantity: 1, costPrice: 0, sellPrice: from.surcharge, meta: { noSupplierCost: true } });
     const subtotal = priced.reduce((sum, i) => sum + i.sellPrice * i.quantity, 0);
     this.assertDiscount(subtotal, input.discount);
 
@@ -252,7 +271,7 @@ export class BookingsService {
   }
 
   /**
-   * A B2B partner submitting a booking for Mashkoor to action. Starts at PENDING_APPROVAL, unassigned;
+   * A B2B partner submitting a booking for the company to action. Starts at PENDING_APPROVAL, unassigned;
    * nothing is debited yet — that happens when an ops manager confirms it (see `changeStatus`).
    * The agency can't give itself a discount, can't attach someone else's lead, and a catalog package is always
    * priced from the catalog, never from what the agency typed.
@@ -385,24 +404,46 @@ export class BookingsService {
     return this.get(actor, bookingId);
   }
 
-  /** Corrects a line's wording or price (the quantity and inventory link stay as booked) and re-totals the booking. */
+  /**
+   * Corrects a line's wording, price or cost (the quantity and inventory link stay as booked) and re-totals the booking.
+   * Supplier invoices often arrive late, so the cost alone can be corrected on any booking that is still going ahead.
+   */
   async updateItem(actor: RequestUser, bookingId: string, itemId: string, input: BookingItemUpdateData): Promise<BookingDetail> {
     const booking = await this.findAccessible(actor, bookingId, "update");
-    this.assertEditable(booking);
+    // What a supplier charges, who they are and their confirmation often arrive late, so these alone can still be set.
+    const supplierSide = input.costPrice !== undefined || input.supplierId !== undefined || input.confirmationNo !== undefined;
+    const supplierOnly = supplierSide && input.sellPrice === undefined && input.description === undefined;
+    if (!supplierOnly) this.assertEditable(booking);
+    else if (booking.status === "CANCELLED" || booking.status === "FAILED") throw AppError.conflict("This booking is cancelled, so its costs and supplier can't be changed");
     const item = await this.prisma.bookingItem.findUnique({ where: { id: itemId } });
     if (!item || item.bookingId !== bookingId) throw AppError.notFound("Booking item");
     const manager = this.isManager(actor);
     if (input.costPrice !== undefined && !manager) throw AppError.forbidden("Only managers can change a cost price");
+    if (input.supplierId !== undefined || input.confirmationNo !== undefined) {
+      if (!manager || !this.abilities.forUser(actor).can("read", "Supplier")) throw AppError.forbidden("Only managers can set an item's supplier");
+      if (input.supplierId && input.supplierId !== item.supplierId) {
+        const supplier = await this.prisma.supplier.findUnique({ where: { id: input.supplierId }, select: { archivedAt: true } });
+        if (!supplier) throw AppError.notFound("Supplier");
+        if (supplier.archivedAt) throw this.invalid("This supplier is archived", "supplierId");
+      }
+    }
 
     const costPrice = input.costPrice !== undefined && !item.ratePeriodId && !item.flightSeatBlockId ? input.costPrice : item.costPrice;
     const sellPrice = input.sellPrice ?? item.sellPrice;
     const subtotal = booking.totalSell + booking.discount + (sellPrice - item.sellPrice) * item.quantity;
     this.assertDiscount(subtotal, booking.discount);
 
+    const flags = { ...((item.meta as { partnerQuoted?: boolean; noSupplierCost?: boolean } | null) ?? {}) };
+    // A price staff set has been checked; a cost they enter as zero means nothing is owed for it.
+    const priceChecked = input.sellPrice !== undefined && flags.partnerQuoted === true;
+    if (priceChecked) flags.partnerQuoted = false;
+    const costEntered = input.costPrice !== undefined && !item.ratePeriodId && !item.flightSeatBlockId;
+    if (costEntered) flags.noSupplierCost = costPrice === 0;
+
     await this.prisma.$transaction(async (tx) => {
-      await tx.bookingItem.update({ where: { id: itemId }, data: { description: input.description, costPrice, sellPrice, meta: item.meta && (item.meta as { partnerQuoted?: boolean }).partnerQuoted ? { partnerQuoted: false } : undefined } });
+      await tx.bookingItem.update({ where: { id: itemId }, data: { description: input.description, costPrice, sellPrice, meta: priceChecked || costEntered ? flags : undefined, supplierId: input.supplierId, confirmationNo: input.confirmationNo } });
       await tx.booking.update({ where: { id: bookingId }, data: { totalCost: { increment: (costPrice - item.costPrice) * item.quantity }, totalSell: subtotal - booking.discount } });
-      await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "booking.item_updated", entityType: "Booking", entityId: bookingId, before: { sellPrice: item.sellPrice, costPrice: item.costPrice }, after: { sellPrice, costPrice } }, tx);
+      await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "booking.item_updated", entityType: "Booking", entityId: bookingId, before: { sellPrice: item.sellPrice, costPrice: item.costPrice, supplierId: item.supplierId, confirmationNo: item.confirmationNo }, after: { sellPrice, costPrice, supplierId: input.supplierId === undefined ? item.supplierId : input.supplierId, confirmationNo: input.confirmationNo === undefined ? item.confirmationNo : input.confirmationNo } }, tx);
     });
     return this.get(actor, bookingId);
   }
@@ -426,6 +467,10 @@ export class BookingsService {
     const releasing = change.status === "CANCELLED" || change.status === "FAILED";
     const reopening = booking.status === "FAILED" && change.status === "INQUIRY";
     await this.prisma.$transaction(async (tx) => {
+      // Claimed before anything moves: of two people changing the same booking at once, only one gets past this line, so
+      // the wallet and inventory are never debited, refunded or released twice.
+      const claim = await tx.booking.updateMany({ where: { id: booking.id, status: booking.status }, data: { status: change.status } });
+      if (claim.count === 0) throw AppError.conflict("This booking has just been changed by someone else. Refresh and try again.");
       const items = await tx.bookingItem.findMany({ where: { bookingId: booking.id } });
       if (releasing) for (const item of items) await this.releaseItem(tx, item);
       // A failed booking gave its seats back; reopening it has to take them again (or say why it can't).

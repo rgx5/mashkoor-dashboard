@@ -10,6 +10,7 @@ import {
   PAYMENT_METHOD_LABELS,
   type ForexPosition,
   type ForexType,
+  istYmd,
 } from "@mashkoor/shared";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -30,7 +31,7 @@ type DealOut = z.output<typeof forexTransactionInputSchema>;
 type PurchaseIn = z.input<typeof forexPurchaseInputSchema>;
 type PurchaseOut = z.output<typeof forexPurchaseInputSchema>;
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => istYmd();
 const num = (n: number, digits = 2) => n.toLocaleString("en-IN", { maximumFractionDigits: digits });
 const PURPOSES = ["Umrah", "Hajj", "Tourism", "Business", "Education", "Medical", "Employment"];
 

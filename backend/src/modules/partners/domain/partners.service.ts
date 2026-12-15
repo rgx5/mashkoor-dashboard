@@ -39,7 +39,7 @@ const toRow = (p: Partner & { _count: { users: number } }): PartnerRow => ({
   createdAt: toIso(p.createdAt)!,
 });
 
-/** `staff` sees everything; the agency itself never gets Mashkoor's private notes or the reason it was suspended. */
+/** `staff` sees everything; the agency itself never gets the company's private notes or the reason it was suspended. */
 const toDetail = (p: PartnerWithRefs, staff: boolean): PartnerDetail => ({
   ...toRow(p),
   state: p.state,
@@ -120,7 +120,7 @@ export class PartnersService {
     const staff = this.isStaff(actor);
     const { creditLimit, internalNotes, ...rest } = input;
     const before = await this.prisma.partner.findUniqueOrThrow({ where: { id } });
-    // An agency edits its own profile, but not Mashkoor's private notes about it.
+    // An agency edits its own profile, but not the company's private notes about it.
     const after = await this.prisma.partner.update({ where: { id }, data: { ...rest, ...(staff && internalNotes !== undefined ? { internalNotes } : {}) }, include });
     if (creditLimit !== undefined) await this.wallet.setCreditLimit(actor, id, creditLimit);
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "partner.updated", entityType: "Partner", entityId: id, before, after });

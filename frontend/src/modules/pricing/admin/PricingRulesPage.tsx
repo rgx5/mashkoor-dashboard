@@ -23,6 +23,7 @@ import { CheckboxField, Field, FormError, inputClass, SelectField, TextField } f
 import { Badge, Card, EmptyState, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { useCreatePricingRule, useDeletePricingRule, usePriceQuote, usePricingRules, useUpdatePricingRule } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof pricingRuleInputSchema>;
 type FormOut = z.output<typeof pricingRuleInputSchema>;
@@ -76,7 +77,7 @@ export function PricingRulesPage() {
                   <Button variant="ghost" size="sm" onClick={() => setEditing(rule)} aria-label="Edit">
                     <Pencil className="h-4 w-4" aria-hidden />
                   </Button>
-                  <Button variant="ghost" size="sm" aria-label="Delete" onClick={() => window.confirm(`Delete "${rule.name}"?`) && withToast(remove.mutateAsync(rule.id), "Rule deleted")}>
+                  <Button variant="ghost" size="sm" aria-label="Delete" onClick={async () => (await confirmAction(`Delete "${rule.name}"?`)) && withToast(remove.mutateAsync(rule.id), "Rule deleted")}>
                     <Trash2 className="h-4 w-4" aria-hidden />
                   </Button>
                 </div>

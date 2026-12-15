@@ -18,6 +18,20 @@ services:
       retries: 5
     command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=50"]
 
+  # Scans files customers upload (passports, photos) before they are kept. The first start downloads the virus definitions, which takes a few minutes.
+  clamav:
+    image: clamav/clamav:stable
+    container_name: mashkoor-clamav
+    restart: unless-stopped
+    volumes:
+      - clamav_db:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+
   backend:
     build:
       context: .
@@ -31,6 +45,7 @@ services:
       PORT: 4000
       DATABASE_URL: postgresql://${POSTGRES_USER:-mashkoor}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-mashkoor}?schema=public
       UPLOAD_DIR: /data/uploads
+      CLAMAV_HOST: clamav
     volumes:
       - uploads_data:/data/uploads
     depends_on:
@@ -49,5 +64,6 @@ services:
       - backend
 
 volumes:
+  clamav_db:
   pgdata:
   uploads_data:

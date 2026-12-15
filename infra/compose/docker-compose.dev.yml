@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: mashkoor
       POSTGRES_DB: mashkoor
     ports:
-      - "5433:5432"
+      - "5434:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -21,13 +21,13 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6380:6379"
+      - "6381:6379"
 
   mailpit:
     image: axllent/mailpit:latest
     ports:
-      - "8025:8025" # web UI
-      - "1025:1025" # SMTP
+      - "8026:8025" # web UI
+      - "1026:1025" # SMTP
 
 volumes:
   pgdata:

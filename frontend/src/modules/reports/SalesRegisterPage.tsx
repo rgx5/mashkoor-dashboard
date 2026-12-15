@@ -5,7 +5,7 @@ import { formatDate, formatINR } from "@/core/format";
 import { Badge, Card } from "@/core/ui/layout";
 import { useReport } from "./api";
 import { TrendBars } from "./charts";
-import { ReportShell, bucketByDate } from "./shared";
+import { dayPoints, ReportPager, ReportShell, useReportPageNumber } from "./shared";
 
 const statusTone = (label: string) => {
   const entry = Object.entries(BOOKING_STATUS_LABELS).find(([, l]) => l === label)?.[0] as BookingStatus | undefined;
@@ -16,9 +16,9 @@ export function SalesRegisterPage() {
   const [params, setParams] = useSearchParams();
   const from = params.get("from") ?? undefined;
   const to = params.get("to") ?? undefined;
-  const { data, isLoading, error } = useReport("sales", from, to);
+  const { data, isLoading, error } = useReport("sales", from, to, useReportPageNumber());
   const info = REPORT_INFO.sales;
-  const trend = data ? bucketByDate(data.rows, "date", "sell") : [];
+  const trend = dayPoints(data?.chart);
   const showCost = data?.columns.some((c) => c.key === "cost") ?? false;
 
   return (
@@ -76,7 +76,7 @@ export function SalesRegisterPage() {
             </table>
           </div>
           {data.rows.length === 0 && <p className="px-4 py-10 text-center text-sm text-ink-500">No bookings sold in this period.</p>}
-          {data.rows.length > 0 && <p className="border-t border-line px-4 py-2.5 text-xs text-ink-500">{data.rows.length} booking(s)</p>}
+          <ReportPager data={data} noun="booking" />
         </Card>
       )}
     </ReportShell>

@@ -28,7 +28,8 @@ export interface NotificationRow {
 
 export interface IntegrationStatus {
   mail: { provider: "console" | "msg91"; configured: boolean; from: string | null; missing: string[] };
-  payments: { gateway: "mock"; note: string };
+  /** Which checkout customers get right now: "cashfree", the "mock" test gateway, or "none" (online payment off). */
+  payments: { gateway: "mock" | "cashfree" | "none"; mode: "sandbox" | "production" | null; note: string };
   whatsapp: { mode: "click-to-chat" };
 }
 
@@ -56,7 +57,7 @@ export interface AuditLogRow {
 
 // ─── Data import ────────────────────────────────────────────────────────────
 
-export const IMPORT_ENTITIES = ["customers", "leads"] as const;
+export const IMPORT_ENTITIES = ["customers", "leads", "contacts"] as const;
 export type ImportEntity = (typeof IMPORT_ENTITIES)[number];
 
 export const importRequestSchema = z.object({

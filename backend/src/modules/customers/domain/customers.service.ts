@@ -119,7 +119,7 @@ export class CustomersService {
     if (!or.length) return [];
 
     const rows = await this.prisma.customer.findMany({
-      // An agency only ever sees matches inside its own customers — never another agency's or Mashkoor's own.
+      // An agency only ever sees matches inside its own customers — never another agency's or the company's own.
       where: { deletedAt: null, OR: or, ...(excludeId ? { id: { not: excludeId } } : {}), ...(onlyPartnerId ? { partnerId: onlyPartnerId } : {}) },
       take: 5,
       orderBy: { createdAt: "asc" },
@@ -199,6 +199,8 @@ export class CustomersService {
           altPhone: keep.altPhone ?? (duplicate.phone !== keep.phone ? duplicate.phone : duplicate.altPhone),
           city: keep.city ?? duplicate.city,
           state: keep.state ?? duplicate.state,
+          gstin: keep.gstin ?? duplicate.gstin,
+          billingAddress: keep.billingAddress ?? duplicate.billingAddress,
           tags: [...new Set([...keep.tags, ...duplicate.tags])],
           notes: [keep.notes, duplicate.notes].filter(Boolean).join("\n\n") || null,
         },
@@ -246,6 +248,8 @@ export class CustomersService {
       preferredChannel: c.preferredChannel,
       state: c.state,
       country: c.country,
+      gstin: c.gstin,
+      billingAddress: c.billingAddress,
       notes: c.notes,
       travelers: c.travelers.map((t) => this.travelers.toDto(t, false)),
       updatedAt: toIso(c.updatedAt)!,

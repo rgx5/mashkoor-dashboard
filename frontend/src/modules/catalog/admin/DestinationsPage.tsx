@@ -13,6 +13,7 @@ import { CheckboxField, FormError, TextareaField, TextField } from "@/core/ui/fo
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { DataTable, type Column } from "@/core/ui/DataTable";
 import { useCreateDestination, useDeleteDestination, useDestinations, useUpdateDestination } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof destinationInputSchema>;
 type FormOut = z.output<typeof destinationInputSchema>;
@@ -52,7 +53,7 @@ export function DestinationsPage() {
             variant="ghost"
             size="sm"
             aria-label="Delete"
-            onClick={() => window.confirm(`Delete ${d.name}?`) && withToast(remove.mutateAsync(d.id), "Destination deleted")}
+            onClick={async () => (await confirmAction(`Delete ${d.name}?`)) && withToast(remove.mutateAsync(d.id), "Destination deleted")}
           >
             <Trash2 className="h-4 w-4" aria-hidden />
           </Button>

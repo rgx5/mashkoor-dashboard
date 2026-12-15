@@ -18,7 +18,7 @@ export type TripUpdateListQuery = z.output<typeof tripUpdateListQuerySchema>;
 export interface TripUpdateRow {
   id: string;
   message: string;
-  /** Staff see who posted it; customers see "Mashkoor team". */
+  /** Staff see who posted it; customers see "the company team". */
   author: string;
   createdAt: string;
 }

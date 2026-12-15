@@ -8,7 +8,7 @@ import { AppModule } from "./app.module";
 import { AppConfig } from "./core/config/app-config.service";
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create(AppModule, { bufferLogs: true, rawBody: true });
   const config = app.get(AppConfig);
 
   app.useLogger(app.get(Logger));

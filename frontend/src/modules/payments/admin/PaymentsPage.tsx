@@ -9,8 +9,8 @@ import { DataTable, type Column } from "@/core/ui/DataTable";
 import { inputClass } from "@/core/ui/form";
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { usePayments, useRejectPayment, useVerifyPayment } from "../api";
-
-const tone = (s: PaymentStatus) => (s === "VERIFIED" ? "green" : s === "REJECTED" ? "red" : "amber");
+import { isGatewayManaged, paymentStatusLabel, paymentStatusTone } from "../payment-status";
+import { askText } from "@/core/ui/ask";
 
 export function PaymentsPage() {
   const [params, setParams] = useSearchParams();
@@ -55,13 +55,13 @@ export function PaymentsPage() {
     },
     { key: "method", header: "Method", cell: (p) => `${p.direction === "REFUND" ? "Refund · " : ""}${PAYMENT_METHOD_LABELS[p.method]}` },
     { key: "amount", header: "Amount", cell: (p) => <span className={p.direction === "REFUND" ? "font-semibold text-red-600" : "font-semibold"}>{formatINR(p.amount)}</span> },
-    { key: "status", header: "Status", cell: (p) => <Badge tone={tone(p.status)}>{PAYMENT_STATUS_LABELS[p.status]}</Badge> },
+    { key: "status", header: "Status", cell: (p) => <Badge tone={paymentStatusTone(p)}>{paymentStatusLabel(p)}</Badge> },
     {
       key: "actions",
       header: "",
       className: "text-right",
       cell: (p) =>
-        ability.can("collect", "Booking") && p.status === "PENDING" ? (
+        ability.can("collect", "Booking") && p.status === "PENDING" && !isGatewayManaged(p) ? (
           <div className="flex justify-end gap-1">
             <Button variant="ghost" size="sm" aria-label="Verify" onClick={() => withToast(verify.mutateAsync(p.id), "Payment verified")}>
               <Check className="h-4 w-4 text-emerald-600" aria-hidden />
@@ -70,9 +70,9 @@ export function PaymentsPage() {
               variant="ghost"
               size="sm"
               aria-label="Reject"
-              onClick={() => {
-                const reason = window.prompt("Why is this payment being rejected?");
-                if (reason?.trim()) void withToast(reject.mutateAsync({ id: p.id, reason: reason.trim() }), "Payment rejected");
+              onClick={async () => {
+                const reason = await askText({ title: "Reject payment", label: "Why is this payment being rejected?", confirmLabel: "Reject payment" });
+                if (reason) void withToast(reject.mutateAsync({ id: p.id, reason }), "Payment rejected");
               }}
             >
               <X className="h-4 w-4 text-red-600" aria-hidden />

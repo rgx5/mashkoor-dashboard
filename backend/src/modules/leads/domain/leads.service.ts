@@ -18,6 +18,8 @@ import {
   type LeadStageChange,
   type LeadUpdateData,
   type Paginated,
+  istEndOfDay,
+  istYmd,
 } from "@mashkoor/shared";
 import type { Lead, Prisma } from "@prisma/client";
 import { fromDateOnly, orderByFrom, paginate, toDateOnly, toIso, userRef, userRefSelect } from "../../../common/serialize";
@@ -111,8 +113,7 @@ export class LeadsService {
   private whereFor(actor: RequestUser, query: Omit<LeadListQuery, "page" | "pageSize" | "sort">): Prisma.LeadWhereInput {
     const ability = this.abilities.forUser(actor);
     const now = new Date();
-    const endOfToday = new Date(now);
-    endOfToday.setHours(23, 59, 59, 999);
+    const endOfToday = istEndOfDay(istYmd(now));
     const weekAhead = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
     const q = query.q;
     const phone = q ? normalizePhone(q) : null;
@@ -230,7 +231,7 @@ export class LeadsService {
     return this.detail(lead.id);
   }
 
-  /** A B2B partner raising an enquiry with Mashkoor. Unassigned until a sales agent picks it up. */
+  /** A B2B partner raising an enquiry with the company. Unassigned until a sales agent picks it up. */
   async createForPartner(actor: RequestUser, input: LeadData): Promise<LeadDetail> {
     if (!actor.partnerId) throw AppError.forbidden();
     let customerId = input.customerId ?? null;
@@ -385,6 +386,8 @@ export class LeadsService {
     const ability = this.abilities.forUser(actor);
     const selfClaim = ownerId === actor.id && lead.ownerId === null;
     if (!selfClaim && !ability.can("assign", "Lead")) throw AppError.forbidden("Only managers can reassign leads");
+    // Reading a lead isn't enough to take it: claiming is for people who may work on it.
+    if (selfClaim && !ability.can("update", subject("Lead", lead))) throw AppError.forbidden("You can't take on leads");
     if (ownerId) await this.assertAssignable(ownerId);
 
     const owner = ownerId ? await this.prisma.user.findUnique({ where: { id: ownerId }, select: { name: true } }) : null;
@@ -478,6 +481,8 @@ export class LeadsService {
             city: null,
             state: null,
             country: "IN",
+            gstin: null,
+            billingAddress: null,
             tags: [],
             source: lead.source,
             ownerId: lead.ownerId,

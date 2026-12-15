@@ -5,7 +5,7 @@ import { formatDate, formatINR } from "@/core/format";
 import { Badge, Card } from "@/core/ui/layout";
 import { useReport } from "./api";
 import { DivergingDayBars } from "./charts";
-import { ReportShell, bucketByDate, rangeFromParams } from "./shared";
+import { dayPoints, rangeFromParams, ReportPager, ReportShell, useReportPageNumber } from "./shared";
 
 type Row = Record<string, string | number | null>;
 
@@ -21,14 +21,16 @@ function groupByDate(rows: Row[]) {
 export function DaybookPage() {
   const [params, setParams] = useSearchParams();
   const { from, to } = rangeFromParams(params);
-  const { data, isLoading, error } = useReport("daybook", from, to);
+  const { data, isLoading, error } = useReport("daybook", from, to, useReportPageNumber());
   const info = REPORT_INFO.daybook;
-  const trend = data ? bucketByDate(data.rows, "date", "amount") : [];
+  const trend = dayPoints(data?.chart);
+  // A day's net comes from the whole report, so it stays right when the day runs over two pages.
+  const netByDay = new Map((data?.chart ?? []).map((d) => [d.key, d.value]));
 
   return (
     <ReportShell title={info.title} description={info.description} pointInTime={false} from={from} to={to} onRangeChange={(f, t) => setParams({ from: f, to: t })} data={data} isLoading={isLoading} error={error ? errorMessage(error) : null}>
       <Card className="mb-5 p-5">
-        <h3 className="mb-3 text-sm font-semibold text-ink-700">Net cash by day</h3>
+        <h3 className="mb-3 text-sm font-semibold text-ink-700">Net verified cash by day</h3>
         <DivergingDayBars data={trend} />
       </Card>
       {data && data.rows.length === 0 && (
@@ -37,7 +39,7 @@ export function DaybookPage() {
       <div className="space-y-4">
         {data &&
           groupByDate(data.rows).map(([date, rows]) => {
-            const net = rows.reduce((sum, r) => sum + Number(r.amount), 0);
+            const net = netByDay.get(date) ?? 0;
             return (
               <Card key={date} className="overflow-hidden">
                 <div className="flex items-center justify-between border-b border-line bg-surface/60 px-4 py-2.5">
@@ -68,6 +70,11 @@ export function DaybookPage() {
               </Card>
             );
           })}
+        {data && data.meta.total > 0 && (
+          <Card className="overflow-hidden">
+            <ReportPager data={data} noun="payment" />
+          </Card>
+        )}
       </div>
     </ReportShell>
   );

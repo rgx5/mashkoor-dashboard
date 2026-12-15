@@ -29,10 +29,12 @@ import { downloadDocument } from "@/modules/bookings/admin/tripExperienceApi";
 import { useLeads } from "@/modules/leads";
 import { usePayments } from "@/modules/payments/api";
 import { TasksPanel } from "@/modules/tasks";
+import { CustomerVault } from "@/modules/traveller-docs/CustomerVault";
 import { revealPassport, useCustomer, useCustomerDocuments, useDeleteTraveler, useInvitePortalAccess, usePortalAccess } from "../api";
 import { CustomerFormDialog } from "./CustomerFormDialog";
 import { MergeCustomerDialog } from "./MergeCustomerDialog";
 import { TravelerDialog } from "./TravelerDialog";
+import { confirmAction } from "@/core/ui/ask";
 
 type Tab = "timeline" | "travellers" | "leads" | "bookings" | "payments" | "documents";
 
@@ -123,7 +125,12 @@ export function CustomerDetailPage() {
           {tab === "leads" && <CustomerLeads customerId={customer.id} />}
           {tab === "bookings" && <CustomerBookings customerId={customer.id} />}
           {tab === "payments" && <CustomerPayments customerId={customer.id} />}
-          {tab === "documents" && <CustomerDocuments customerId={customer.id} />}
+          {tab === "documents" && (
+            <>
+              <CustomerVault customerId={customer.id} />
+              <CustomerDocuments customerId={customer.id} />
+            </>
+          )}
         </div>
 
         <aside className="space-y-6">
@@ -193,7 +200,7 @@ function TravellersTab({ customer }: { customer: CustomerDetail }) {
                       variant="ghost"
                       size="sm"
                       aria-label="Remove traveller"
-                      onClick={() => window.confirm(`Remove ${t.firstName}?`) && withToast(remove.mutateAsync({ customerId: customer.id, travelerId: t.id }), "Traveller removed")}
+                      onClick={async () => (await confirmAction(`Remove ${t.firstName}?`)) && withToast(remove.mutateAsync({ customerId: customer.id, travelerId: t.id }), "Traveller removed")}
                     >
                       <Trash2 className="h-4 w-4" aria-hidden />
                     </Button>

@@ -1,7 +1,7 @@
 import { MOCK_CHECKOUT_METHODS, type CheckoutOrder, type PublicPaymentLink } from "@mashkoor/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, CreditCard, Landmark, Lock, ShieldAlert, Smartphone, XCircle } from "lucide-react";
-import { useState } from "react";
+import { CheckCircle2, CreditCard, Landmark, Loader2, Lock, ShieldAlert, Smartphone, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 import { publicApi } from "@/core/api/client";
 import { errorMessage } from "@/core/api/errors";
@@ -18,6 +18,42 @@ const METHODS: Record<Method, { label: string; hint: string; icon: typeof Credit
   NETBANKING: { label: "Net banking", hint: "Your bank's website", icon: Landmark },
 };
 
+/** The slice of Cashfree's browser SDK we use. */
+interface CashfreeResult {
+  error?: { message?: string };
+  paymentDetails?: { paymentMessage?: string };
+  redirect?: boolean;
+}
+interface CashfreeSdk {
+  checkout(options: { paymentSessionId: string; redirectTarget: "_modal" | "_self" }): Promise<CashfreeResult | undefined>;
+}
+declare global {
+  interface Window {
+    Cashfree?: (options: { mode: "sandbox" | "production" }) => CashfreeSdk;
+  }
+}
+
+const CHECKOUT_SRC = "https://sdk.cashfree.com/js/v3/cashfree.js";
+let checkoutScript: Promise<void> | null = null;
+
+/** Loads Cashfree's script once, on demand: only customers who actually pay need it. */
+function loadCheckout(): Promise<void> {
+  if (window.Cashfree) return Promise.resolve();
+  checkoutScript ??= new Promise<void>((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = CHECKOUT_SRC;
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      checkoutScript = null; // let the next attempt try again
+      script.remove();
+      reject(new Error("We couldn't load the payment window. Check your connection and try again."));
+    };
+    document.head.appendChild(script);
+  });
+  return checkoutScript;
+}
+
 function Shell({ children, company }: { children: React.ReactNode; company?: string }) {
   return (
     <div className="flex min-h-dvh flex-col items-center bg-surface px-4 py-8">
@@ -30,14 +66,31 @@ function Shell({ children, company }: { children: React.ReactNode; company?: str
   );
 }
 
-/** `/pay/:token` — the customer's payment page. Test mode plays the gateway; the server records the payment from a signed webhook. */
+/** How long to keep asking the server whether a payment has been recorded, after Cashfree says it went through. */
+const CONFIRM_POLL_MS = 3000;
+const CONFIRM_GIVE_UP_MS = 45_000;
+
+/** `/pay/:token` — the customer's payment page. The server records the payment from a verified source; this page never marks anything paid itself. */
 export function PaymentLinkPage() {
   const { token = "" } = useParams();
   const client = useQueryClient();
-  const { data: link, isLoading, error } = useQuery({ queryKey: ["public", "pay", token], queryFn: () => publicApi.get<PublicPaymentLink>(`/pay/${token}`), retry: false });
+  const [confirm, setConfirm] = useState<"idle" | "checking" | "stalled">("idle");
+  const { data: link, isLoading, error } = useQuery({
+    queryKey: ["public", "pay", token],
+    queryFn: () => publicApi.get<PublicPaymentLink>(`/pay/${token}`),
+    retry: false,
+    refetchInterval: confirm === "checking" ? CONFIRM_POLL_MS : false,
+  });
   const [method, setMethod] = useState<Method>("UPI");
   const [busy, setBusy] = useState<"SUCCESS" | "FAILURE" | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+
+  // After Cashfree reports success we poll for a while, then stop and tell the customer what to expect.
+  useEffect(() => {
+    if (confirm !== "checking") return;
+    const timer = setTimeout(() => setConfirm("stalled"), CONFIRM_GIVE_UP_MS);
+    return () => clearTimeout(timer);
+  }, [confirm]);
 
   if (isLoading)
     return (
@@ -58,7 +111,7 @@ export function PaymentLinkPage() {
       </Shell>
     );
 
-  const pay = async (outcome: "SUCCESS" | "FAILURE") => {
+  const mockPay = async (outcome: "SUCCESS" | "FAILURE") => {
     setBusy(outcome);
     setFailure(null);
     try {
@@ -66,6 +119,38 @@ export function PaymentLinkPage() {
       await publicApi.post<PublicPaymentLink>(`/pay/${token}/mock-complete`, { orderId: order.orderId, method, outcome });
       if (outcome === "FAILURE") setFailure("The payment didn't go through and you haven't been charged. You can try again.");
       await client.invalidateQueries({ queryKey: ["public", "pay", token] });
+    } catch (e) {
+      setFailure(errorMessage(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Tells the server the window closed; it asks Cashfree what happened before recording anything. */
+  const confirmWithServer = async (orderId: string) => {
+    try {
+      const updated = await publicApi.post<PublicPaymentLink>(`/pay/${token}/confirm`, { orderId });
+      client.setQueryData(["public", "pay", token], updated);
+      return updated;
+    } catch {
+      return null; // the polling and the server's own checks will pick it up
+    }
+  };
+
+  const cashfreePay = async () => {
+    setBusy("SUCCESS");
+    setFailure(null);
+    try {
+      const order = await publicApi.post<CheckoutOrder>(`/pay/${token}/checkout`);
+      if (order.gateway !== "cashfree" || !order.cashfree) throw new Error("Online payment isn't available right now.");
+      await loadCheckout();
+      const result = await window.Cashfree!({ mode: order.cashfree.mode }).checkout({ paymentSessionId: order.cashfree.paymentSessionId, redirectTarget: "_modal" });
+      // The window closing says nothing about the money, so always ask the server; it checks with Cashfree.
+      const updated = await confirmWithServer(order.orderId);
+      if (updated?.status !== "PAID") {
+        if (result?.paymentDetails) setConfirm("checking"); // a payment was made but isn't recorded yet: wait for it, never invite a second one
+        else if (result?.error) setFailure(`${result.error.message ?? "The payment didn't go through"}. You haven't been charged for a failed payment — you can try again.`);
+      }
     } catch (e) {
       setFailure(errorMessage(e));
     } finally {
@@ -97,6 +182,24 @@ export function PaymentLinkPage() {
       </Shell>
     );
 
+  // Cashfree said it went through but our record isn't updated yet: never invite a second payment.
+  if (confirm !== "idle")
+    return (
+      <Shell company={link.company.name}>
+        <div className="text-center">
+          {confirm === "checking" ? <Loader2 className="mx-auto h-10 w-10 animate-spin text-plum-600" aria-hidden /> : <CheckCircle2 className="mx-auto h-12 w-12 text-plum-600" aria-hidden />}
+          <h1 className="mt-3 text-lg font-semibold">{confirm === "checking" ? "Confirming your payment…" : "We've received your payment details"}</h1>
+          <p className="mt-1 text-sm text-ink-500">
+            {confirm === "checking"
+              ? "This usually takes a few seconds. Please don't pay again or close this page."
+              : `Your bank has accepted the payment and ${link.company.name} will confirm it shortly. You'll get a receipt by email. There's no need to pay again.`}
+          </p>
+        </div>
+        <div className="mt-5">{summary}</div>
+        {confirm === "stalled" && link.company.phone && <p className="mt-4 text-center text-xs text-ink-500">Questions? Call {link.company.name} on {link.company.phone}.</p>}
+      </Shell>
+    );
+
   if (link.status !== "ACTIVE")
     return (
       <Shell company={link.company.name}>
@@ -105,6 +208,32 @@ export function PaymentLinkPage() {
           <h1 className="mt-3 text-lg font-semibold">This payment link is {link.status === "EXPIRED" ? "no longer valid" : "cancelled"}</h1>
           <p className="mt-1 text-sm text-ink-500">Please contact {link.company.name}{link.company.phone ? ` on ${link.company.phone}` : ""} for a new link.</p>
         </div>
+      </Shell>
+    );
+
+  if (link.gateway === null)
+    return (
+      <Shell company={link.company.name}>
+        <h1 className="mb-4 text-lg font-semibold">Pay for your booking</h1>
+        {summary}
+        <p className="mt-5 rounded-lg bg-surface px-4 py-3 text-sm text-ink-700">
+          Online payment isn't available for this booking yet. Please contact {link.company.name}{link.company.phone ? ` on ${link.company.phone}` : ""} and they'll help you pay.
+        </p>
+        <p className="mt-3 text-center text-xs text-ink-500">Link valid until {formatDateTime(link.expiresAt)}</p>
+      </Shell>
+    );
+
+  if (link.gateway === "cashfree")
+    return (
+      <Shell company={link.company.name}>
+        <h1 className="mb-4 text-lg font-semibold">Complete your payment</h1>
+        {summary}
+        {failure && <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{failure}</p>}
+        <Button size="lg" className="mt-5 w-full" onClick={() => void cashfreePay()} loading={busy !== null} disabled={busy !== null}>
+          Pay {formatINR(link.amount)}
+        </Button>
+        <p className="mt-3 text-center text-xs text-ink-500">Pay by UPI, card or net banking. You'll be taken to a secure Cashfree window.</p>
+        <p className="mt-1 text-center text-xs text-ink-500">Link valid until {formatDateTime(link.expiresAt)}</p>
       </Shell>
     );
 
@@ -137,15 +266,15 @@ export function PaymentLinkPage() {
 
       {failure && <p role="alert" className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{failure}</p>}
 
-      <Button size="lg" className="mt-5 w-full" onClick={() => void pay("SUCCESS")} loading={busy === "SUCCESS"} disabled={busy !== null}>
+      <Button size="lg" className="mt-5 w-full" onClick={() => void mockPay("SUCCESS")} loading={busy === "SUCCESS"} disabled={busy !== null}>
         Pay {formatINR(link.amount)}
       </Button>
-      <button type="button" onClick={() => void pay("FAILURE")} disabled={busy !== null} className="mt-2 w-full text-center text-xs text-ink-500 underline-offset-2 hover:underline">
+      <button type="button" onClick={() => void mockPay("FAILURE")} disabled={busy !== null} className="mt-2 w-full text-center text-xs text-ink-500 underline-offset-2 hover:underline">
         Simulate a failed payment
       </button>
 
       <div className="mt-5 rounded-lg bg-gold-50 px-3 py-2 text-xs text-gold-700">
-        <strong>Test mode.</strong> No real money moves. A live payment gateway will replace this screen.
+        <strong>Test mode.</strong> No real money moves. Connect Cashfree in the dashboard to take real payments.
       </div>
       <p className="mt-3 text-center text-xs text-ink-500">Link valid until {formatDateTime(link.expiresAt)}</p>
     </Shell>

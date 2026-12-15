@@ -8,6 +8,7 @@ import { AppConfig } from "../../../core/config/app-config.service";
 import { AppError } from "../../../core/http/app-error";
 import { MailService } from "../../../core/mail/mail.service";
 import { emails } from "../../../core/mail/templates";
+import { LeaseService } from "../../../core/jobs/lease.service";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { StorageIntegrityError, StorageService } from "../../../core/storage/storage.service";
 import { ActivitiesService } from "../../activities/domain/activities.service";
@@ -65,12 +66,13 @@ export class BookingDocumentsService implements OnApplicationBootstrap, OnModule
     private readonly config: AppConfig,
     private readonly accounts: CustomerAccountsService,
     private readonly storage: StorageService,
+    private readonly leases: LeaseService,
   ) {}
 
   onApplicationBootstrap() {
     // Documents uploaded before file storage existed live in the database; move them onto disk, then keep the folder tidy.
     void this.migrateLegacyToFiles().catch((error) => this.logger.error("Moving legacy documents to file storage failed", error instanceof Error ? error.stack : undefined));
-    this.timer = setInterval(() => void this.sweepOrphans().catch((error) => this.logger.warn(`Orphan sweep failed: ${error instanceof Error ? error.message : error}`)), ORPHAN_SWEEP_EVERY_MS);
+    this.timer = setInterval(() => void this.leases.runExclusive("orphan-files", () => this.sweepOrphans()).catch((error) => this.logger.warn(`Orphan sweep failed: ${error instanceof Error ? error.message : error}`)), ORPHAN_SWEEP_EVERY_MS);
     this.timer.unref();
   }
 

@@ -14,6 +14,7 @@ import { Dialog } from "@/core/ui/Dialog";
 import { FormError, SelectField, TextField } from "@/core/ui/form";
 import { Card, PageHeader } from "@/core/ui/layout";
 import { FullPageSpinner } from "@/core/ui/Spinner";
+import { confirmAction } from "@/core/ui/ask";
 
 const b2c = api("b2c");
 const key = ["b2c", "profile"] as const;
@@ -64,7 +65,7 @@ export function B2CProfilePage() {
               </p>
               {t.passportNo && <p className="mt-1 font-mono text-xs text-ink-500">Passport {t.passportNo}</p>}
             </div>
-            <Button variant="ghost" size="sm" aria-label="Remove traveller" onClick={() => window.confirm(`Remove ${t.firstName}?`) && withToast(removeTraveler.mutateAsync(t.id), "Traveller removed")}>
+            <Button variant="ghost" size="sm" aria-label="Remove traveller" onClick={async () => (await confirmAction(`Remove ${t.firstName}?`)) && withToast(removeTraveler.mutateAsync(t.id), "Traveller removed")}>
               <Trash2 className="h-4 w-4" aria-hidden />
             </Button>
           </Card>

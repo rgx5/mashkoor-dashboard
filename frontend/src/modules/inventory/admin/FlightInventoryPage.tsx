@@ -14,6 +14,7 @@ import { Dialog } from "@/core/ui/Dialog";
 import { FormError, inputClass, SelectField, TextareaField, TextField } from "@/core/ui/form";
 import { Badge, PageHeader } from "@/core/ui/layout";
 import { useCreateFlightSeatBlock, useDeleteFlightSeatBlock, useFlightSeatBlocks } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof flightSeatBlockInputSchema>;
 type FormOut = z.output<typeof flightSeatBlockInputSchema>;
@@ -56,7 +57,7 @@ export function FlightInventoryPage() {
           disabled={f.bookedSeats > 0}
           title={f.bookedSeats > 0 ? "Seats from this flight are booked" : "Delete"}
           aria-label="Delete"
-          onClick={() => window.confirm("Delete this flight seat block?") && withToast(remove.mutateAsync(f.id), "Deleted")}
+          onClick={async () => (await confirmAction("Delete this flight seat block?")) && withToast(remove.mutateAsync(f.id), "Deleted")}
         >
           <Trash2 className="h-4 w-4" aria-hidden />
         </Button>

@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { INVOICE_PAYMENT_STATE_LABELS, PAYMENT_METHOD_LABELS, PRODUCT_TYPE_LABELS } from "@mashkoor/shared";
+import { amountInWords, INVOICE_PAYMENT_STATE_LABELS, PAYMENT_METHOD_LABELS, PRODUCT_TYPE_LABELS, type InvoiceDetail } from "@mashkoor/shared";
 import type { RequestUser } from "../../../core/auth/request-user";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { CompanyService } from "../../company/company.service";
@@ -19,24 +19,39 @@ export class InvoicePdfService {
   ) {}
 
   async render(actor: RequestUser, id: string, breakup = true): Promise<{ fileName: string; data: Buffer }> {
-    const inv = await this.invoices.get(actor, id);
+    return this.build(await this.invoices.get(actor, id), breakup);
+  }
+
+  /** For the signed link in an email: the caller has already proved the link is genuine, so there is no signed-in user to check. */
+  async renderPublic(id: string): Promise<{ fileName: string; data: Buffer }> {
+    return this.build(await this.invoices.detail(id), true);
+  }
+
+  private async build(inv: InvoiceDetail, breakup: boolean): Promise<{ fileName: string; data: Buffer }> {
     const [profile, customer] = await Promise.all([this.company.get(), this.prisma.customer.findUnique({ where: { id: inv.customer.id }, select: { phone: true, email: true } })]);
 
+    // A seller with a GSTIN issues a tax invoice: the buyer's GSTIN and address, the place of supply and the tax split are printed.
+    const gst = inv.gst;
+    const taxInvoice = Boolean(gst && gst.summary.mode !== "NONE");
     const document: LineDocument = {
       kind: "INVOICE",
+      heading: taxInvoice ? "TAX INVOICE" : undefined,
       refNo: inv.refNo,
       headerNote: `Issued ${formatPdfDate(inv.issueDate)}${inv.dueDate ? `   ·   Due ${formatPdfDate(inv.dueDate)}` : ""}`,
       customerLabel: "Billed to",
-      customer: { name: inv.customer.fullName, phone: customer?.phone, email: customer?.email },
+      customer: { name: inv.customer.fullName, phone: customer?.phone, email: customer?.email, details: [gst?.buyer.address, gst?.buyer.gstin ? `GSTIN ${gst.buyer.gstin}` : null].filter(Boolean) as string[] },
       facts: [
         ["Booking", inv.booking.refNo],
         ["Product", PRODUCT_TYPE_LABELS[inv.productType]],
         ["Status", INVOICE_PAYMENT_STATE_LABELS[inv.state]],
+        ...(taxInvoice && gst?.placeOfSupply ? [["Place of supply", `${gst.placeOfSupply.name} (${gst.placeOfSupply.code})`] as [string, string]] : []),
       ],
       subject: inv.subject,
       lines: inv.lines,
       adjustment: inv.adjustment,
       total: inv.total,
+      gst: taxInvoice ? gst!.summary : undefined,
+      totalInWords: taxInvoice ? amountInWords(inv.total) : undefined,
       packageLabel: "Total",
       afterTotal: [
         { label: "Paid", value: inv.paid },
@@ -55,6 +70,7 @@ export class InvoicePdfService {
       footer: `${profile.name}  ·  ${inv.refNo}  ·  Computer-generated, no signature needed`,
     };
     const data = await renderLineDocument(profile, document, breakup, `Invoice ${inv.refNo}`);
-    return { fileName: `${inv.refNo}${breakup ? "" : "-total-only"}.pdf`, data };
+    // Numbers like TVV/26-27/000001 hold slashes, which a file name can't.
+    return { fileName: `${inv.refNo.replace(/[\\/]/g, "-")}${breakup ? "" : "-total-only"}.pdf`, data };
   }
 }

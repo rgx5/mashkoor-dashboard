@@ -22,7 +22,25 @@ const MAX_ENTRIES = 2_000;
 export class AuthStateService {
   private readonly cache = new Map<string, { at: number; state: AuthState }>();
 
+  private readonly sessions = new Map<string, { at: number; live: boolean }>();
+
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Whether the sign-in behind a token is still open (not signed out, ended remotely or revoked). Cached like the rest. */
+  async sessionLive(sessionId: string): Promise<boolean> {
+    const hit = this.sessions.get(sessionId);
+    if (hit && Date.now() - hit.at < TTL_MS) return hit.live;
+    const live = Boolean(await this.prisma.refreshToken.findFirst({ where: { familyId: sessionId, revokedAt: null, expiresAt: { gt: new Date() } }, select: { id: true } }));
+    if (this.sessions.size >= MAX_ENTRIES) this.sessions.clear();
+    this.sessions.set(sessionId, { at: Date.now(), live });
+    return live;
+  }
+
+  /** Forget one session, or all of them, so the next request re-reads the database. */
+  invalidateSession(sessionId?: string) {
+    if (sessionId) this.sessions.delete(sessionId);
+    else this.sessions.clear();
+  }
 
   async get(userId: string): Promise<AuthState> {
     const hit = this.cache.get(userId);

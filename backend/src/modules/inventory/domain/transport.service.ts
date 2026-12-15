@@ -28,7 +28,7 @@ const toRow = (t: TransportOption): TransportOptionRow => ({
 export const redactTransportCost = (row: TransportOptionRow, canSeeCost: boolean): TransportOptionRow => (canSeeCost ? row : { ...row, costPrice: null, foreignAmount: null, fxRate: null });
 
 /**
- * M05 · Inventory — transport: the vehicles and routes Mashkoor can quote, each with a price per vehicle. A price list rather
+ * M05 · Inventory — transport: the vehicles and routes the company can quote, each with a price per vehicle. A price list rather
  * than a stock count, so there is nothing to reserve; picking one in a quotation fills in the line and its price.
  */
 @Injectable()

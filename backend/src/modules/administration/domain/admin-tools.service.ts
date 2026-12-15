@@ -2,15 +2,21 @@ import { Injectable } from "@nestjs/common";
 import { accessibleBy } from "@casl/prisma";
 import type { AuditListQuery, AuditLogRow, IntegrationStatus, NotificationListQuery, NotificationRow, Paginated } from "@mashkoor/shared";
 import type { Prisma } from "@prisma/client";
+import { CSV_BOM, csvRow } from "../../../common/csv";
 import { paginate, toIso } from "../../../common/serialize";
 import { loadUserRefs } from "../../../common/user-refs";
+import { AuditService, scrub } from "../../../core/audit/audit.service";
 import type { RequestUser } from "../../../core/auth/request-user";
+import { GatewayConfigService } from "../../payments/gateway/gateway-config.service";
 import { AppConfig } from "../../../core/config/app-config.service";
 import { AppError } from "../../../core/http/app-error";
 import { MailService } from "../../../core/mail/mail.service";
 import { emails } from "../../../core/mail/templates";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { AbilityFactory } from "../../../core/rbac/ability.factory";
+
+/** The most rows one audit export holds. A narrower date range gets the rest. */
+const AUDIT_EXPORT_CAP = 20_000;
 
 /** M12 + M15 · The email log, integration status and the audit trail viewer. */
 @Injectable()
@@ -20,6 +26,8 @@ export class AdminToolsService {
     private readonly abilities: AbilityFactory,
     private readonly mail: MailService,
     private readonly config: AppConfig,
+    private readonly gateways: GatewayConfigService,
+    private readonly audit: AuditService,
   ) {}
 
   // ─── Notification log ─────────────────────────────────────────────────────
@@ -60,21 +68,36 @@ export class AdminToolsService {
     return { status: log?.status ?? "FAILED", error: log?.error ?? null, provider: log?.provider ?? this.mail.status().provider };
   }
 
-  integrations(actor: RequestUser): IntegrationStatus {
+  /** The email provider in use ("console" means messages are only written to the log). */
+  mailProvider(): string {
+    return this.mail.status().provider;
+  }
+
+  async integrations(actor: RequestUser): Promise<IntegrationStatus> {
     if (!this.abilities.forUser(actor).can("read", "NotificationLog")) throw AppError.forbidden();
     return {
       mail: this.mail.status(),
-      payments: { gateway: this.config.get("PAYMENT_GATEWAY"), note: this.config.isProduction ? "Test payments are switched off in production. Connect a real gateway to accept online payments." : "Test gateway: no real money moves. Payments are recorded only from the signed webhook." },
+      payments: await this.paymentsStatus(),
       whatsapp: { mode: "click-to-chat" },
     };
   }
 
+  private async paymentsStatus(): Promise<IntegrationStatus["payments"]> {
+    const settings = await this.gateways.settings();
+    if (settings.active === "cashfree") {
+      const mode = settings.cashfree.mode;
+      return { gateway: "cashfree", mode, note: `Customers pay through Cashfree (${mode} mode). Payments are recorded from its signed webhook; make sure the webhook URL under Payment gateway is added in Cashfree.` };
+    }
+    if (settings.active === "mock") return { gateway: "mock", mode: null, note: "Test gateway: no real money moves. Connect Cashfree under Payment gateway to accept real payments." };
+    return { gateway: "none", mode: null, note: "Online payment is off. Connect Cashfree under Payment gateway to accept it; until then payments are recorded by hand." };
+  }
+
   // ─── Audit log ────────────────────────────────────────────────────────────
 
-  async listAudit(actor: RequestUser, query: AuditListQuery): Promise<Paginated<AuditLogRow>> {
+  private auditWhere(actor: RequestUser, query: AuditListQuery): Prisma.AuditLogWhereInput {
     const ability = this.abilities.forUser(actor);
     if (!ability.can("read", "AuditLog")) throw AppError.forbidden();
-    const where: Prisma.AuditLogWhereInput = {
+    return {
       AND: [
         accessibleBy(ability).AuditLog,
         query.entityType ? { entityType: query.entityType } : {},
@@ -84,13 +107,30 @@ export class AdminToolsService {
         query.q ? { OR: [{ action: { contains: query.q, mode: "insensitive" } }, { entityId: { contains: query.q } }] } : {},
       ],
     };
+  }
+
+  /** The filtered log as a spreadsheet, newest first. Taking a copy is itself recorded. */
+  async exportAudit(actor: RequestUser, query: AuditListQuery): Promise<string> {
+    const rows = await this.prisma.auditLog.findMany({ where: this.auditWhere(actor, query), orderBy: { createdAt: "desc" }, take: AUDIT_EXPORT_CAP });
+    const users = await loadUserRefs(this.prisma, rows.map((r) => r.actorId));
+    const header = ["When (UTC)", "Who", "Portal", "Action", "Record type", "Record id", "Before", "After"];
+    const text = (value: unknown) => (value === null || value === undefined ? "" : JSON.stringify(scrub(value)));
+    const lines = rows.map((r) =>
+      csvRow([r.createdAt.toISOString(), (r.actorId && users.get(r.actorId)?.name) || "System", r.portal ?? "", r.action, r.entityType, r.entityId ?? "", text(r.before), text(r.after)]),
+    );
+    await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "audit.exported", entityType: "AuditLog", after: { rows: rows.length, from: query.from ?? null, to: query.to ?? null, limited: rows.length === AUDIT_EXPORT_CAP } });
+    return CSV_BOM + [csvRow(header), ...lines].join("\r\n");
+  }
+
+  async listAudit(actor: RequestUser, query: AuditListQuery): Promise<Paginated<AuditLogRow>> {
+    const where = this.auditWhere(actor, query);
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.auditLog.findMany({ where, orderBy: { createdAt: "desc" }, ...paginate(query.page, query.pageSize) }),
       this.prisma.auditLog.count({ where }),
     ]);
     const users = await loadUserRefs(this.prisma, rows.map((r) => r.actorId));
     return {
-      data: rows.map((r) => ({ id: r.id, action: r.action, entityType: r.entityType, entityId: r.entityId, actor: (r.actorId && users.get(r.actorId)) || null, portal: r.portal, before: r.before, after: r.after, createdAt: toIso(r.createdAt)! })),
+      data: rows.map((r) => ({ id: r.id, action: r.action, entityType: r.entityType, entityId: r.entityId, actor: (r.actorId && users.get(r.actorId)) || null, portal: r.portal, before: scrub(r.before) ?? null, after: scrub(r.after) ?? null, createdAt: toIso(r.createdAt)! })),
       meta: { page: query.page, pageSize: query.pageSize, total },
     };
   }

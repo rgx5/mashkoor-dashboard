@@ -29,6 +29,9 @@ const SUBJECT_FEATURE: Record<string, StaffFeature> = {
   Invoice: "invoices",
   FinanceEntry: "accounts",
   ForexTransaction: "forex",
+  VisaCase: "visas",
+  TravellerDocument: "bookings",
+  Supplier: "suppliers",
   Partner: "partners",
   Destination: "catalog",
   Package: "catalog",
@@ -43,7 +46,7 @@ const SUBJECT_FEATURE: Record<string, StaffFeature> = {
 
 /** Money actions live on bookings and wallets but belong to their own areas. */
 const ACTION_FEATURE: Record<string, Record<string, StaffFeature>> = {
-  Booking: { collect: "payments" },
+  Booking: { collect: "payments", refund: "payments" },
 };
 
 /**
@@ -60,10 +63,11 @@ const READ_NEEDED_BY: Record<string, StaffFeature[]> = {
   PricingRule: ["quotations", "bookings"],
   Currency: ["quotations", "bookings", "inventory", "accounts"],
   Customer: ["enquiries", "leads", "quotations", "bookings", "invoices", "accounts", "payments", "forex"],
-  Traveler: ["bookings", "leads"],
+  Traveler: ["bookings", "leads", "visas"],
   Lead: ["quotations", "invoices", "bookings"],
   Itinerary: ["bookings", "invoices", "leads"],
-  Booking: ["invoices", "accounts", "quotations", "leads"],
+  Booking: ["invoices", "accounts", "quotations", "leads", "visas"],
+  Supplier: ["accounts", "bookings"],
   Invoice: ["accounts", "bookings"],
   Partner: ["bookings", "accounts", "leads"],
 };
@@ -113,7 +117,10 @@ export function gateRules<R extends GateRule>(rules: R[], userId: string, featur
     }
   }
   // A role that may manage bookings can collect payments too; without the payments area it can't.
-  if (!on.has("payments")) kept.push({ action: "collect", subject: "Booking", inverted: true } as unknown as R);
+  if (!on.has("payments")) {
+    kept.push({ action: "collect", subject: "Booking", inverted: true } as unknown as R);
+    kept.push({ action: "refund", subject: "Booking", inverted: true } as unknown as R);
+  }
   return kept;
 }
 

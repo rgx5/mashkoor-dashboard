@@ -1,4 +1,4 @@
-import { FINANCE_DIRECTIONS, LEDGER_KIND_LABELS, LEDGER_KINDS, PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type FinanceDirection, type LedgerKind, type LedgerRow, type PaymentMethod } from "@mashkoor/shared";
+import { CSV_BOM, csvRow, FINANCE_DIRECTIONS, LEDGER_KIND_LABELS, LEDGER_KINDS, PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type FinanceDirection, type LedgerKind, type LedgerRow, type PaymentMethod } from "@mashkoor/shared";
 import { BookOpenText, Download, Paperclip, Plus, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -16,14 +16,12 @@ import { downloadReceipt, fetchWholeLedger, useLedger } from "../api";
 import { RecordEntryDialog, ReverseDialog, type EntryPreset } from "./EntryDialogs";
 import { defaultRange, DirectionIcon, kindLabel, RangeBar } from "./parts";
 
-const csvCell = (v: string | number | null | undefined) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-
 function toCsv(rows: LedgerRow[]) {
   const header = ["Date", "Ref", "Direction", "Type", "Party", "Description", "Booking", "Invoice", "Method", "Reference", "Amount (INR)", "Recorded by", "Status", "Notes"];
   const lines = rows.map((r) =>
-    [r.date, r.entryNo, r.direction === "IN" ? "In" : "Out", kindLabel(r), r.party, r.description, r.booking?.refNo, r.invoice?.refNo, r.method ? PAYMENT_METHOD_LABELS[r.method] : "", r.reference, r.direction === "IN" ? r.amount : -r.amount, r.recordedBy, r.reversed ? "Cancelled" : r.reversalOf ? "Cancellation" : "", r.notes].map(csvCell).join(","),
+    csvRow([r.date, r.entryNo, r.direction === "IN" ? "In" : "Out", kindLabel(r), r.party, r.description, r.booking?.refNo, r.invoice?.refNo, r.method ? PAYMENT_METHOD_LABELS[r.method] : "", r.reference, r.direction === "IN" ? r.amount : -r.amount, r.recordedBy, r.reversed ? "Cancelled" : r.reversalOf ? "Cancellation" : "", r.notes]),
   );
-  return [header.map(csvCell).join(","), ...lines].join("\n");
+  return CSV_BOM + [csvRow(header), ...lines].join("\n");
 }
 
 export function LedgerPage() {
@@ -63,9 +61,8 @@ export function LedgerPage() {
   const exportCsv = async () => {
     setExporting(true);
     try {
-      const all = await fetchWholeLedger(filters);
-      if (all.meta.total > all.rows.length) toast.warning(`Only the first ${all.rows.length} of ${all.meta.total} entries were exported. Narrow the dates and export again.`);
-      saveFile(new Blob([toCsv(all.rows)], { type: "text/csv;charset=utf-8" }), `ledger-${from}-to-${to}.csv`);
+      const rows = await fetchWholeLedger(filters);
+      saveFile(new Blob([toCsv(rows)], { type: "text/csv;charset=utf-8" }), `ledger-${from}-to-${to}.csv`);
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {

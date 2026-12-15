@@ -1,5 +1,6 @@
-import { Body, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res, UploadedFile, UseInterceptors } from "@nestjs/common";
+import { Body, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Res, UploadedFile, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
+import { Throttle } from "@nestjs/throttler";
 import {
   financeBookingsQuerySchema,
   financeEntryInputSchema,
@@ -7,11 +8,13 @@ import {
   financeReverseSchema,
   ledgerQuerySchema,
   MAX_RECEIPT_BYTES,
+  periodLockSchema,
   type FinanceBookingsQuery,
   type FinanceEntryData,
   type FinanceRange,
   type FinanceReverseData,
   type LedgerQuery,
+  type PeriodLockData,
 } from "@mashkoor/shared";
 import type { Response } from "express";
 import { CurrentUser, PortalController } from "../../../core/auth/decorators";
@@ -22,12 +25,38 @@ import { sendFile } from "../../../core/http/send-file";
 import { ZodPipe } from "../../../core/http/zod.pipe";
 import { CheckAbility } from "../../../core/rbac/policies.guard";
 import { FinanceService } from "../domain/finance.service";
+import { PeriodLockService } from "../domain/period-lock.service";
+import { ReconciliationService } from "../domain/reconciliation.service";
 
 /** `/api/v1/admin/finance` — the accounts section: the ledger of every rupee in and out, an overview, and supplier payments and expenses. */
 @PortalController("admin", "finance")
 @RequireFeatures("payments")
 export class AdminFinanceController {
-  constructor(private readonly finance: FinanceService) {}
+  constructor(
+    private readonly finance: FinanceService,
+    private readonly reconciliation: ReconciliationService,
+    private readonly periodLock: PeriodLockService,
+  ) {}
+
+  @Get("period-lock")
+  @CheckAbility("read", "FinanceEntry")
+  lock() {
+    return this.periodLock.view();
+  }
+
+  /** Closing needs the accounts; the service lets only an administrator move the date back. */
+  @Put("period-lock")
+  @CheckAbility("update", "FinanceEntry")
+  setLock(@CurrentUser() actor: RequestUser, @Body(new ZodPipe(periodLockSchema)) body: PeriodLockData) {
+    return this.periodLock.set(actor, body);
+  }
+
+  @Get("reconciliation")
+  @CheckAbility("read", "FinanceEntry")
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  reconcile() {
+    return this.reconciliation.run();
+  }
 
   @Get("overview")
   @CheckAbility("read", "FinanceEntry")

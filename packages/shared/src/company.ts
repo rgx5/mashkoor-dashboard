@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { invoiceReminderSettingsSchema } from "./invoice-reminders";
 
 const text = (max: number) => z.string().trim().max(max).optional().nullable().transform((v) => v || null);
 
@@ -27,6 +28,10 @@ export const companyProfileSchema = z.object({
   documentsRequired: z.array(z.string().trim().min(1).max(160)).max(15).default([]),
   /** Pre-fills the terms of every new quotation. */
   defaultTerms: text(12000),
+  /** How unpaid invoices are chased by email. */
+  invoiceReminders: invoiceReminderSettingsSchema.default({ enabled: true, offsets: [-3, 0, 3, 7, 14] }),
+  /** The deposit asked for when a proposal is accepted and its quotation lists no instalments: this percentage of the total. */
+  depositPercent: z.coerce.number().int().min(1, "Use 1 to 100").max(100, "Use 1 to 100").default(25),
 });
 export type CompanyProfileInput = z.input<typeof companyProfileSchema>;
 export type CompanyProfile = z.output<typeof companyProfileSchema>;

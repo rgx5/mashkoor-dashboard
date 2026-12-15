@@ -14,6 +14,7 @@ import { Dialog } from "@/core/ui/Dialog";
 import { FormError, SelectField, TextField } from "@/core/ui/form";
 import { Badge } from "@/core/ui/layout";
 import { useCreateRatePeriod, useDeleteRatePeriod, useHotel } from "../api";
+import { confirmAction } from "@/core/ui/ask";
 
 type FormIn = z.input<typeof ratePeriodInputSchema>;
 type FormOut = z.output<typeof ratePeriodInputSchema>;
@@ -74,7 +75,7 @@ export function RoomTypeSection({ roomType }: { roomType: RoomTypeRow }) {
                     disabled={p.bookedRooms > 0}
                     aria-label="Delete rate period"
                     title={p.bookedRooms > 0 ? "Rooms from this period are booked" : "Delete"}
-                    onClick={() => window.confirm("Delete this rate period?") && withToast(remove.mutateAsync(p.id), "Rate period deleted")}
+                    onClick={async () => (await confirmAction("Delete this rate period?")) && withToast(remove.mutateAsync(p.id), "Rate period deleted")}
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden />
                   </button>

@@ -18,6 +18,7 @@ const SHOW: { value: FinanceBookingsQuery["show"]; label: string }[] = [
   { value: "all", label: "All live bookings" },
   { value: "owing", label: "Customer still owes us" },
   { value: "supplier-due", label: "We still owe suppliers" },
+  { value: "missing-cost", label: "Supplier cost missing" },
 ];
 
 const money = (n: number, zero = "—") => (n === 0 ? zero : formatINR(n));
@@ -61,7 +62,12 @@ export function FinanceBookingsPage() {
     { key: "sell", header: "Sold for", className: "text-right", cell: (b) => <span className="tabular-nums">{formatINR(b.sell)}</span> },
     { key: "collected", header: "Collected", className: "text-right", cell: (b) => <span className="tabular-nums text-emerald-700">{money(b.collected)}</span> },
     { key: "receivable", header: "Customer owes", className: "text-right", cell: (b) => <span className={cn("font-semibold tabular-nums", b.receivable > 0 && "text-gold-700")}>{money(b.receivable)}</span> },
-    { key: "cost", header: "Supplier cost", className: "text-right", cell: (b) => <span className="tabular-nums">{b.cost === 0 ? <span className="text-xs text-ink-300">not entered</span> : formatINR(b.cost)}</span> },
+    { key: "cost", header: "Supplier cost", className: "text-right", cell: (b) => (
+      <span className="tabular-nums">
+        {b.cost === 0 ? <span className="text-xs text-ink-300">not entered</span> : formatINR(b.cost)}
+        {b.missingCost && <span className="block text-[11px] font-semibold text-gold-700">{b.cost === 0 ? "needs cost" : "incomplete"}</span>}
+      </span>
+    ) },
     { key: "paid", header: "Paid to suppliers", className: "text-right", cell: (b) => <span className="tabular-nums text-red-600">{money(b.supplierPaid)}</span> },
     { key: "due", header: "We owe", className: "text-right", cell: (b) => <span className={cn("font-semibold tabular-nums", b.supplierDue > 0 && "text-gold-700")}>{money(b.supplierDue)}</span> },
     {

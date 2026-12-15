@@ -6,7 +6,7 @@ import { AppError } from "../../../core/http/app-error";
 import { ZodPipe } from "../../../core/http/zod.pipe";
 import { LeadsService } from "../domain/leads.service";
 
-/** `/api/v1/b2c/trip-requests` — a customer asking Mashkoor to plan a new trip. */
+/** `/api/v1/b2c/trip-requests` — a customer asking the company to plan a new trip. */
 @PortalController("b2c", "trip-requests")
 export class B2CTripRequestsController {
   constructor(private readonly leads: LeadsService) {}

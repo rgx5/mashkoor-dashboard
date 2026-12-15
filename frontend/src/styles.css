@@ -93,3 +93,35 @@ select:hover:not(:disabled) {
   width: 0;
   height: 0;
 }
+
+/* Side drawer (core/ui/Dialog.tsx): slides in from the right over a dimmed page. */
+@keyframes drawer-in {
+  from {
+    transform: translateX(2rem);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes drawer-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+dialog.drawer[open] {
+  animation: drawer-in 180ms ease-out;
+}
+dialog.drawer[open]::backdrop {
+  animation: drawer-fade 180ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.drawer[open],
+  dialog.drawer[open]::backdrop {
+    animation: none;
+  }
+}

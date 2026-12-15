@@ -10,6 +10,8 @@ import {
   type FinanceCategory,
   type FinanceDirection,
   type LedgerRow,
+  addDaysYmd,
+  istYmd,
 } from "@mashkoor/shared";
 import { Paperclip, Search, X } from "lucide-react";
 import { useState } from "react";
@@ -18,11 +20,13 @@ import { toast } from "sonner";
 import type { z } from "zod";
 import { applyApiErrors, errorMessage } from "@/core/api/errors";
 import { formatINR } from "@/core/format";
+import { useAbility } from "@/core/rbac/ability";
 import { Button } from "@/core/ui/Button";
 import { Dialog } from "@/core/ui/Dialog";
 import { Field, FormError, inputClass, SelectField, TextareaField, TextField } from "@/core/ui/form";
 import { useBookings } from "@/modules/bookings";
-import { useCreateFinanceEntry, useFinanceParties, useReverseFinanceEntry, uploadReceipt } from "../api";
+import { SupplierPicker, type ChosenSupplier } from "@/modules/suppliers";
+import { useCreateFinanceEntry, useFinanceParties, usePeriodLock, useReverseFinanceEntry, uploadReceipt } from "../api";
 
 type FormIn = z.input<typeof financeEntryInputSchema>;
 type FormOut = z.output<typeof financeEntryInputSchema>;
@@ -33,7 +37,7 @@ export interface EntryPreset {
   booking?: { id: string; refNo: string };
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => istYmd();
 
 /**
  * Records money that moved outside the booking flow: a supplier payment, an office expense, or the odd extra income. The
@@ -51,12 +55,17 @@ export function RecordEntryDialog({ open, onClose, preset }: { open: boolean; on
 function EntryForm({ preset, onDone }: { preset?: EntryPreset; onDone: () => void }) {
   const create = useCreateFinanceEntry();
   const { data: parties = [] } = useFinanceParties();
+  const { data: lock } = usePeriodLock();
+  // The first day that can still be recorded, when the books are closed.
+  const firstOpenDay = lock?.lockedThrough ? addDaysYmd(lock.lockedThrough, 1) : undefined;
   const [formError, setFormError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<File | null>(null);
   const [booking, setBooking] = useState<{ id: string; refNo: string } | null>(preset?.booking ?? null);
+  const [supplier, setSupplier] = useState<ChosenSupplier | null>(null);
+  const canPickSupplier = useAbility("admin").can("read", "Supplier");
 
   const categories = FINANCE_CATEGORIES.filter((c) => !preset?.direction || FINANCE_CATEGORY_DIRECTION[c] === preset.direction);
-  const { register, handleSubmit, setError, watch, formState } = useForm<FormIn, unknown, FormOut>({
+  const { register, handleSubmit, setError, setValue, watch, formState } = useForm<FormIn, unknown, FormOut>({
     resolver: zodResolver(financeEntryInputSchema),
     defaultValues: { category: preset?.category ?? categories[0], entryDate: today(), method: "BANK_TRANSFER", bookingId: preset?.booking?.id ?? null },
   });
@@ -68,7 +77,7 @@ function EntryForm({ preset, onDone }: { preset?: EntryPreset; onDone: () => voi
     setFormError(null);
     let entry: LedgerRow;
     try {
-      entry = await create.mutateAsync({ ...values, bookingId: aboutBooking ? (booking?.id ?? null) : null });
+      entry = await create.mutateAsync({ ...values, bookingId: aboutBooking ? (booking?.id ?? null) : null, supplierId: aboutBooking ? (supplier?.id ?? null) : null });
     } catch (error) {
       setFormError(applyApiErrors(error, setError));
       return;
@@ -91,7 +100,16 @@ function EntryForm({ preset, onDone }: { preset?: EntryPreset; onDone: () => voi
     <form onSubmit={onSubmit} className="space-y-4" noValidate>
       <FormError message={formError} />
       <div className="grid gap-4 sm:grid-cols-2">
-        <SelectField label="What was it for?" required error={formState.errors.category?.message} {...register("category")}>
+        <SelectField label="What was it for?" required error={formState.errors.category?.message}
+          {...register("category", {
+            // A supplier chosen for a supplier payment mustn't stay behind, hidden, on another kind of entry.
+            onChange: (e) => {
+              if (FINANCE_BOOKING_CATEGORIES.includes(e.target.value as FinanceCategory)) return;
+              setSupplier(null);
+              setValue("supplierId", null);
+            },
+          })}
+        >
           {categories.map((c) => (
             <option key={c} value={c}>
               {FINANCE_CATEGORY_LABELS[c]}
@@ -99,7 +117,7 @@ function EntryForm({ preset, onDone }: { preset?: EntryPreset; onDone: () => voi
           ))}
         </SelectField>
         <TextField label="Amount (₹)" type="number" min={1} required autoFocus error={formState.errors.amount?.message} {...register("amount")} />
-        <TextField label="Date" type="date" required max={today()} hint="The day the money moved" error={formState.errors.entryDate?.message} {...register("entryDate")} />
+        <TextField label="Date" type="date" required min={firstOpenDay} max={today()} hint={firstOpenDay ? "The day the money moved. Earlier days are closed." : "The day the money moved"} error={formState.errors.entryDate?.message} {...register("entryDate")} />
         <SelectField label={direction === "OUT" ? "Paid by" : "Received by"} {...register("method")}>
           {FINANCE_METHODS.map((m) => (
             <option key={m} value={m}>
@@ -122,6 +140,20 @@ function EntryForm({ preset, onDone }: { preset?: EntryPreset; onDone: () => voi
         </datalist>
         <TextField label="Reference" hint="UTR, cheque or invoice number" error={formState.errors.reference?.message} {...register("reference")} />
       </div>
+
+      {aboutBooking && canPickSupplier && (
+        <SupplierPicker
+          label="Supplier record"
+          hint="Optional — ties this to the supplier. A name typed above that matches one is linked on its own."
+          value={supplier}
+          onChange={(chosen) => {
+            setSupplier(chosen);
+            // The form's own check needs the choice, and the name is what the ledger shows.
+            setValue("supplierId", chosen?.id ?? null);
+            if (chosen) setValue("party", chosen.name, { shouldValidate: formState.isSubmitted });
+          }}
+        />
+      )}
 
       {aboutBooking && <BookingPick value={booking} onChange={setBooking} />}
 

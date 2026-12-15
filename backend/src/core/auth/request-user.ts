@@ -9,4 +9,6 @@ export interface RequestUser {
   customerId: string | null;
   /** Dashboard areas switched on for this staff member (read from the database with the rest of their state). */
   features: string[];
+  /** The sign-in this request came from. */
+  sessionId?: string;
 }

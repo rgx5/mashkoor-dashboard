@@ -14,6 +14,7 @@ import { Badge, Card, EmptyState, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { useCreateHotel, useCreateRoomType, useDeleteHotel, useHotel, useHotels, useUpdateHotel } from "../api";
 import { RoomTypeSection } from "./RoomTypeSection";
+import { confirmAction } from "@/core/ui/ask";
 
 type HotelFormIn = z.input<typeof hotelInputSchema>;
 type HotelFormOut = z.output<typeof hotelInputSchema>;
@@ -77,9 +78,9 @@ export function HotelsPage() {
                 <span
                   role="button"
                   tabIndex={0}
-                  onClick={(e) => {
+                  onClick={async (e) => {
                     e.stopPropagation();
-                    if (window.confirm(`Delete ${hotel.name}?`)) withToast(remove.mutateAsync(hotel.id), "Hotel deleted");
+                    if (await confirmAction(`Delete ${hotel.name}?`)) void withToast(remove.mutateAsync(hotel.id), "Hotel deleted");
                   }}
                   className="rounded p-1.5 text-ink-500 hover:bg-white hover:text-red-600"
                   aria-label="Delete hotel"

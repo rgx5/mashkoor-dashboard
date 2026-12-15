@@ -9,7 +9,7 @@ import { BookingsService } from "../domain/bookings.service";
 /**
  * `/api/v1/b2b/bookings` — the agency's own bookings: submit, track, cancel.
  * There is deliberately no generic status endpoint here: a partner can raise or cancel a booking, but only
- * Mashkoor's staff can approve or confirm one (that is what debits the wallet).
+ * the company's staff can approve or confirm one (that is what debits the wallet).
  */
 @PortalController("b2b", "bookings")
 @RequireFeatures("bookings")

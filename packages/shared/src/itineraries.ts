@@ -3,6 +3,7 @@ import { PRODUCT_TYPES, TRIP_TYPES, type ProductType, type TripType } from "./co
 import { BASE_CURRENCY } from "./currency";
 import { listQuerySchema } from "./pagination";
 import { patchOf } from "./patch";
+import type { PaymentLinkRow } from "./payments";
 
 export const ITINERARY_STATUSES = ["DRAFT", "SHARED", "ACCEPTED", "CONVERTED"] as const;
 export type ItineraryStatus = (typeof ITINERARY_STATUSES)[number];
@@ -86,9 +87,10 @@ export const lineAttrsSchema = z.object({
   date: attrDate,
   /** Visa */
   visaType: attrText,
-  /** The inventory record a hotel or flight line was picked from, kept for reference. */
+  /** The inventory record a hotel, flight or transport line was picked from. Its cost fills the line's cost. */
   ratePeriodId: attrText,
   flightSeatBlockId: attrText,
+  transportId: attrText,
   /** Hotel, meals and transport: how many people the line covers (the quantity is rooms, vehicles, etc.). */
   pax: z.number().int().min(1).max(999).nullable().optional(),
   notes: z.string().max(500).optional(),
@@ -191,6 +193,8 @@ export function describeLine(kind: ItineraryLineKind, a: ItineraryLineAttrs = {}
 }
 
 export const itineraryLineSchema = z.object({
+  /** Identifies a quotation line between saves, so its cost stays with it. The server fills it in. */
+  id: z.string().max(64).optional(),
   kind: z.enum(ITINERARY_LINE_KINDS).default("OTHER"),
   /** The type-specific fields (sector, dates, room type…) the description and detail were written from. */
   attrs: lineAttrsSchema.optional(),
@@ -212,8 +216,41 @@ export const itineraryLineSchema = z.object({
   discount: z.coerce.number().int().min(0).default(0),
   /** Tax on this line as a percentage of (amount - discount). */
   taxPercent: z.coerce.number().min(0).max(100).default(0),
+  /** SAC (services accounting code) printed against the line on a GST invoice. */
+  sac: z
+    .string()
+    .trim()
+    .regex(/^\d{4,8}$/, "A SAC is 4 to 8 digits")
+    .optional()
+    .nullable()
+    .or(z.literal("").transform(() => null)),
 });
 export type ItineraryLine = z.output<typeof itineraryLineSchema>;
+
+/** A quotation line as staff edit it: the priced line plus what it costs us. Customers and invoices never carry the cost. */
+export const quoteLineSchema = itineraryLineSchema.extend({
+  /** What we pay the supplier for one unit, in whole rupees. Null: not known yet. Only managers can see or set it. */
+  unitCost: z.coerce.number().int("Enter the cost in whole rupees, without paise").min(0, "The cost can't be negative").nullable().optional(),
+});
+export type QuoteLine = z.output<typeof quoteLineSchema>;
+
+/**
+ * What a line was picked from in inventory, including the length of a hotel stay. When this changes, a cost taken for the
+ * old pick no longer applies. Null for a line typed by hand.
+ */
+export function inventoryKey(line: { kind?: ItineraryLineKind; attrs?: ItineraryLineAttrs }): string | null {
+  const a = line.attrs ?? {};
+  if (line.kind === "HOTEL" && a.ratePeriodId) return `HOTEL:${a.ratePeriodId}:${stayNights(a) ?? 1}`;
+  if (line.kind === "FLIGHT" && a.flightSeatBlockId) return `FLIGHT:${a.flightSeatBlockId}`;
+  if (line.kind === "TRANSPORT" && a.transportId) return `TRANSPORT:${a.transportId}`;
+  return null;
+}
+
+/** Supplier cost of a set of lines, and how many of them still have none entered. */
+export const quoteCost = (lines: { quantity: number; unitPrice: number; unitCost?: number | null }[]) => ({
+  cost: lines.reduce((sum, l) => sum + l.quantity * (l.unitCost ?? 0), 0),
+  missing: lines.filter((l) => l.unitPrice > 0 && l.unitCost == null).length,
+});
 
 export const paymentScheduleItemSchema = z.object({
   label: z.string().trim().min(1, "Name this instalment").max(60),
@@ -262,7 +299,7 @@ const itineraryBase = z.object({
   adults: z.coerce.number().int().min(0).max(999).default(1),
   children: z.coerce.number().int().min(0).max(999).default(0),
   days: z.array(itineraryDaySchema).max(90).default([]),
-  lines: z.array(itineraryLineSchema).max(60).default([]),
+  lines: z.array(quoteLineSchema).max(60).default([]),
   inclusions: lineList(40),
   exclusions: lineList(40),
   terms: optionalText(12000),
@@ -298,10 +335,31 @@ export const itineraryShareSchema = z.object({
     .int()
     .refine((v) => (QUOTE_VALIDITY_DAYS as readonly number[]).includes(v), "Choose 24 hours, or 2, 3, 4, 5, 7, 10 or 15 days")
     .default(1),
+  /** A price against every item, or one package price. */
+  showBreakup: z.boolean().default(true),
 });
 export type ItineraryShareInput = z.output<typeof itineraryShareSchema>;
 
-export const itineraryAcceptSchema = z.object({ name: z.string().trim().min(2, "Enter your name").max(120) });
+/** Pushes the end of a shared proposal further out, counted from now. */
+export const itineraryExtendSchema = z.object({ validForDays: itineraryShareSchema.shape.validForDays });
+
+/** "Create the booking and send the deposit link". `amount` overrides the suggested deposit. */
+export const itineraryDepositSchema = z.object({
+  amount: z.coerce.number().int("Enter whole rupees").min(1, "Enter an amount").optional(),
+  /** Email the customer the pay link. */
+  send: z.boolean().default(true),
+});
+export type ItineraryDepositInput = z.output<typeof itineraryDepositSchema>;
+
+/** Where the suggested deposit comes from: the quotation's first instalment, or the company's default percentage of the total. */
+export type DepositSource = "schedule" | "percent";
+
+export const itineraryAcceptSchema = z.object({
+  name: z.string().trim().min(2, "Enter your name").max(120),
+  /** Ticked "I accept this proposal and its terms". */
+  agree: z.literal(true, { error: "Please tick the box to accept" }),
+});
+export const itineraryDeclineSchema = z.object({ reason: z.string().trim().max(1000).optional().transform((v) => v || null) });
 
 export const itineraryListQuerySchema = listQuerySchema.extend({
   status: z.enum(ITINERARY_STATUSES).optional(),
@@ -358,7 +416,8 @@ export interface ItineraryDetail extends ItineraryRow {
   adults: number;
   children: number;
   days: ItineraryDay[];
-  lines: ItineraryLine[];
+  /** `unitCost` is present only for staff who may see cost. */
+  lines: QuoteLine[];
   inclusions: string[];
   exclusions: string[];
   terms: string | null;
@@ -374,8 +433,18 @@ export interface ItineraryDetail extends ItineraryRow {
   hotels: HotelStay[];
   sharedAt: string | null;
   lastViewedAt: string | null;
+  showBreakup: boolean;
+  /** The latest visits to the shared link, newest first. */
+  views: { at: string; device: string | null }[];
   acceptedAt: string | null;
   acceptedBy: string | null;
+  /** Where the acceptance came from. */
+  acceptedIp: string | null;
+  acceptedDevice: string | null;
+  declinedAt: string | null;
+  declineReason: string | null;
+  /** Once accepted: what to ask as a deposit, and the deposit link if one has been made. */
+  deposit: { suggested: { amount: number; source: DepositSource }; link: PaymentLinkRow | null; bookingId: string | null } | null;
   changesRequestedAt: string | null;
   changesRequestNote: string | null;
   convertedBookingId: string | null;
@@ -385,6 +454,27 @@ export interface ItineraryDetail extends ItineraryRow {
 /** What the customer sees at `/i/:token` — no internal IDs, owner or cost. */
 export interface PublicItinerary {
   title: string;
+  /** The line under the title, and the short description written for the customer. */
+  subject: string | null;
+  description: string | null;
+  notes: string | null;
+  adjustment: number;
+  flights: FlightSegment[];
+  hotels: HotelStay[];
+  /** "From Haram" for Makkah and Madinah stays, otherwise "Distance". */
+  hotelDistanceLabel: string;
+  paymentSchedule: { label: string; dueDate: string | null; amount: number }[];
+  fullPaymentDueDate: string | null;
+  /** True: a price against every item. False: one package price. */
+  showBreakup: boolean;
+  declined: boolean;
+  /** The customer asked for changes and the team hasn't re-shared yet. */
+  changesRequested: boolean;
+  acceptedBy: string | null;
+  /** The deposit to pay now, offered once the customer has accepted and staff have sent the link. */
+  deposit: { amount: number; url: string; paid: boolean } | null;
+  consultant: { name: string; phone: string | null; email: string | null } | null;
+  bank: { beneficiary: string | null; bankName: string | null; accountNo: string | null; ifsc: string | null; upiId: string | null } | null;
   productType: ProductType;
   destination: string | null;
   travelFrom: string | null;
@@ -403,5 +493,5 @@ export interface PublicItinerary {
   expired: boolean;
   acceptedAt: string | null;
   customerName: string | null;
-  company: { name: string; phones: string[]; email: string | null };
+  company: { name: string; phones: string[]; email: string | null; address: string | null; logoDataUrl: string | null; gstin: string | null };
 }

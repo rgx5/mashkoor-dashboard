@@ -10,6 +10,13 @@ const QUANTITY_MEANS: Partial<Record<ItineraryLine["kind"], string>> = {
   VISA: "Quantity = number of visas.",
 };
 
+/** The inventory reference each kind of line can hold, and the fields that identify what was picked. */
+const PICKED: Partial<Record<ItineraryLine["kind"], { key: "ratePeriodId" | "flightSeatBlockId" | "transportId"; fields: (keyof ItineraryLineAttrs)[] }>> = {
+  HOTEL: { key: "ratePeriodId", fields: ["hotel", "city", "roomType"] },
+  FLIGHT: { key: "flightSeatBlockId", fields: ["airline", "from", "to", "departureDate"] },
+  TRANSPORT: { key: "transportId", fields: ["vehicle", "from", "to"] },
+};
+
 /**
  * The fields a line needs for its type — sector and dates for an air ticket, room type and stay for a hotel, a plan for meals,
  * a vehicle for transport — and a preview of the text they produce on the quotation. "Other" lines stay free text.
@@ -21,6 +28,9 @@ export function LineAttributes({ line, disabled, productType = "HOLIDAY", onChan
 
   const set = (change: Partial<ItineraryLineAttrs>) => {
     const attrs = { ...a, ...change };
+    // Retyping what was picked from inventory makes it a different thing, so it is no longer that record (or its cost).
+    const picked = PICKED[kind];
+    if (picked && picked.fields.some((f) => f in change && change[f] !== a[f])) attrs[picked.key] = undefined;
     onChange({ attrs, ...describeLine(kind, attrs) });
   };
   /** A hotel or flight picked from inventory: fill the fields in and take the price (in rupees) from the pricing rules. */

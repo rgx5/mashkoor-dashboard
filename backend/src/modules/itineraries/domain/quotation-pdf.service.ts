@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import { PRODUCT_TYPE_LABELS, TRIP_TYPE_LABELS } from "@mashkoor/shared";
+import { PRODUCT_TYPE_LABELS, TRIP_TYPE_LABELS, type ItineraryDetail } from "@mashkoor/shared";
 import type { RequestUser } from "../../../core/auth/request-user";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { CompanyService } from "../../company/company.service";
@@ -22,7 +22,16 @@ export class QuotationPdfService {
   ) {}
 
   async render(actor: RequestUser, id: string, breakup = true): Promise<{ fileName: string; data: Buffer }> {
-    const it = await this.itineraries.get(actor, id);
+    return this.build(await this.itineraries.get(actor, id), breakup);
+  }
+
+  /** For the customer's own link: the token is the credential, and the PDF follows the proposal's own breakup setting unless told otherwise. */
+  async renderByToken(token: string, breakup?: boolean): Promise<{ fileName: string; data: Buffer }> {
+    const it = await this.itineraries.detailForToken(token);
+    return this.build(it, breakup ?? it.showBreakup);
+  }
+
+  private async build(it: ItineraryDetail, breakup: boolean): Promise<{ fileName: string; data: Buffer }> {
     // The customer when there is one; before Awaiting payment a lead has no customer yet, so "Prepared for" falls back to the lead's contact.
     const [profile, customer, lead] = await Promise.all([
       this.company.get(),
@@ -49,6 +58,7 @@ export class QuotationPdfService {
         ["Travellers", travellers],
         ["Trip", [PRODUCT_TYPE_LABELS[it.productType], TRIP_TYPE_LABELS[it.tripType]].join(" · ")],
         ["Relationship manager", owner?.name ? `Mr. ${owner.name.replace(/^Mr\.?\s*/i, "")}` : ""],
+        ["Accepted", it.acceptedAt ? `${it.acceptedBy ?? ""} on ${formatPdfDate(it.acceptedAt)}` : ""],
       ],
       subject: it.subject,
       description: it.quoteDescription,

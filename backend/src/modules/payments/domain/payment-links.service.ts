@@ -1,6 +1,6 @@
-import { HttpStatus, Injectable } from "@nestjs/common";
+import { HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { subject } from "@casl/ability";
-import type { CheckoutOrder, MockCheckoutInput, PaymentLinkData, PaymentLinkRow, PublicPaymentLink } from "@mashkoor/shared";
+import type { CheckoutOrder, ConfirmCheckoutInput, MockCheckoutInput, PaymentLinkData, PaymentLinkRow, PublicPaymentLink } from "@mashkoor/shared";
 import { Prisma, type PaymentLink } from "@prisma/client";
 import { toIso } from "../../../common/serialize";
 import { AuditService } from "../../../core/audit/audit.service";
@@ -13,20 +13,28 @@ import { emails } from "../../../core/mail/templates";
 import { SequenceService } from "../../../core/numbering/sequence.service";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { AbilityFactory } from "../../../core/rbac/ability.factory";
+import { GatewayConfigService } from "../gateway/gateway-config.service";
 import { MockPaymentGateway, type GatewayEvent } from "../gateway/mock-gateway";
+import { capturedEventFromPayment, eventFromWebhook, GatewayError, isCashfreeOrderId, orderIdFor, refundEventFromWebhook } from "../gateway/cashfree.client";
 import { PaymentsService } from "./payments.service";
+import { RefundsService } from "./refunds.service";
 
 const HOUR = 3600_000;
+/** A payment that reaches us by webhook, by the browser's confirmation or by the reconciliation job is recorded once. */
+type EventResult = { status: "processed" | "duplicate" | "ignored" };
 
 /**
  * M11 · Payment links and the gateway flow.
  *
- * A link is a secret URL for an amount against a booking. The customer pays on the gateway; the gateway then calls
- * our webhook with a *signed* event, and only that webhook records the payment. Repeated deliveries of the same
- * event are ignored, so a retrying gateway can never credit a booking twice.
+ * A link is a secret URL for an amount against a booking. The customer pays on the gateway, and the payment is recorded
+ * only from something we can trust: the gateway's *signed* webhook, a server-side re-check of the payment with the gateway
+ * (after the browser says it succeeded), or the reconciliation job that asks the gateway about open links. All three feed
+ * `processEvent`, which ignores repeats, so a booking can never be credited twice for the same payment.
  */
 @Injectable()
 export class PaymentLinksService {
+  private readonly logger = new Logger("PaymentLinks");
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly abilities: AbilityFactory,
@@ -36,7 +44,14 @@ export class PaymentLinksService {
     private readonly mail: MailService,
     private readonly payments: PaymentsService,
     private readonly gateway: MockPaymentGateway,
+    private readonly gateways: GatewayConfigService,
+    private readonly refunds: RefundsService,
   ) {}
+
+  /** The pay-page address for a link's token. */
+  payUrl(token: string) {
+    return this.url(token);
+  }
 
   private url(token: string) {
     return `${this.config.get("APP_URL")}/pay/${token}`;
@@ -61,6 +76,26 @@ export class PaymentLinksService {
     return this.toRow(await this.createLink(input.bookingId, input.amount, input.expiresInHours, input.note, actor.id, actor));
   }
 
+  /**
+   * The deposit link for an accepted proposal. Capped at the booking's balance, and an unexpired link for the same proposal and amount is
+   * reused, so pressing the button twice never leaves two links asking for the same money.
+   */
+  async createForItinerary(actor: RequestUser, input: { bookingId: string; itineraryId: string; amount: number; note: string }): Promise<PaymentLinkRow> {
+    await this.assertBookingAccess(actor, input.bookingId, "collect");
+    await this.expireStale();
+    const existing = await this.prisma.paymentLink.findFirst({ where: { itineraryId: input.itineraryId, status: "ACTIVE", amount: input.amount, expiresAt: { gt: new Date(Date.now() + 24 * HOUR) } } });
+    if (existing) return this.toRow(existing);
+    const link = await this.createLink(input.bookingId, input.amount, 72, input.note, actor.id, actor);
+    return this.toRow(await this.prisma.paymentLink.update({ where: { id: link.id }, data: { itineraryId: input.itineraryId } }));
+  }
+
+  /** The proposal's newest deposit link that can still matter: waiting to be paid, or paid. */
+  async depositFor(itineraryId: string): Promise<(PaymentLinkRow & { token: string }) | null> {
+    await this.expireStale();
+    const link = await this.prisma.paymentLink.findFirst({ where: { itineraryId, status: { in: ["ACTIVE", "PAID"] } }, orderBy: { createdAt: "desc" } });
+    return link ? { ...this.toRow(link), token: link.token } : null;
+  }
+
   /** A customer paying their own booking's balance from the portal. Reuses an unexpired link for the same amount. */
   async createForCustomer(actor: RequestUser, bookingId: string): Promise<PaymentLinkRow> {
     await this.assertBookingAccess(actor, bookingId, "read");
@@ -78,13 +113,17 @@ export class PaymentLinksService {
     return this.toRow(link);
   }
 
-  /** A link made by a scheduled job (balance reminders). Reuses an unexpired one for the same amount; null if nothing is due. */
-  async createSystemLink(bookingId: string): Promise<PaymentLinkRow | null> {
-    const balance = await this.payments.computeBalance(bookingId);
-    if (balance <= 0) return null;
+  /**
+   * A link made by a scheduled job (balance and invoice reminders). Reuses an unexpired one for the same amount; null if nothing is due.
+   * `amount` asks for less than the whole booking balance (an invoice's share); it can never be more.
+   */
+  async createSystemLink(bookingId: string, options: { amount?: number; note?: string } = {}): Promise<PaymentLinkRow | null> {
+    const owing = await this.payments.computeBalance(bookingId);
+    if (owing <= 0) return null;
+    const balance = options.amount ? Math.min(options.amount, owing) : owing;
     const existing = await this.prisma.paymentLink.findFirst({ where: { bookingId, status: "ACTIVE", amount: balance, expiresAt: { gt: new Date(Date.now() + 24 * HOUR) } } });
     if (existing) return this.toRow(existing);
-    const link = await this.prisma.paymentLink.create({ data: { token: randomToken(24), bookingId, amount: balance, expiresAt: new Date(Date.now() + 7 * 24 * HOUR), note: "Balance reminder" } });
+    const link = await this.prisma.paymentLink.create({ data: { token: randomToken(24), bookingId, amount: balance, expiresAt: new Date(Date.now() + 7 * 24 * HOUR), note: options.note ?? "Balance reminder" } });
     await this.audit.record({ action: "paymentLink.created", entityType: "PaymentLink", entityId: link.id, after: { bookingId, amount: balance, by: "system" } });
     return this.toRow(link);
   }
@@ -147,7 +186,6 @@ export class PaymentLinksService {
   async view(token: string): Promise<PublicPaymentLink> {
     const link = await this.findByToken(token);
     const paid = link.status === "PAID" ? await this.prisma.payment.findFirst({ where: { paymentLinkId: link.id }, orderBy: { createdAt: "desc" } }) : null;
-    const company = ((await this.prisma.setting.findUnique({ where: { key: "company.profile" } }))?.value ?? {}) as { name?: string; phones?: string[] };
     const booking = await this.prisma.booking.findUniqueOrThrow({ where: { id: link.bookingId }, include: { customer: { select: { fullName: true } } } });
     return {
       status: link.status,
@@ -158,19 +196,61 @@ export class PaymentLinksService {
       description: [booking.productType.charAt(0) + booking.productType.slice(1).toLowerCase(), booking.destination].filter(Boolean).join(" · "),
       expiresAt: toIso(link.expiresAt)!,
       receiptNo: paid?.receiptNo ?? null,
-      gateway: this.gateway.name,
-      company: { name: company.name ?? "Mashkoor International Tourism", phone: company.phones?.[0] ?? null },
+      gateway: await this.gateways.activeName(),
+      company: { name: await this.companyName(), phone: await this.companyPhone() },
     };
   }
 
-  /** Step 1 of paying: create the gateway order for this link. */
+  private async companyProfile() {
+    return ((await this.prisma.setting.findUnique({ where: { key: "company.profile" } }))?.value ?? {}) as { name?: string; brandName?: string; phones?: string[] };
+  }
+
+  private async companyName() {
+    const company = await this.companyProfile();
+    return company.name ?? "Your Travel Agency";
+  }
+
+  private async companyPhone() {
+    return (await this.companyProfile()).phones?.[0] ?? null;
+  }
+
+  /** Step 1 of paying: create (or reuse) the gateway order for this link. */
   async startCheckout(token: string): Promise<CheckoutOrder> {
     const link = await this.findByToken(token);
     if (link.status !== "ACTIVE") throw AppError.conflict("This payment link can no longer be used");
-    if (!this.gateway.enabled) throw AppError.conflict("Online payments aren't available yet — please contact us to pay");
-    const { orderId } = await this.gateway.createOrder({ amount: link.amount, reference: link.id });
-    await this.prisma.paymentLink.update({ where: { id: link.id }, data: { gatewayOrderId: orderId } });
-    return { orderId, amount: link.amount, gateway: this.gateway.name };
+    const active = await this.gateways.active();
+    if (!active) throw AppError.conflict("Online payments aren't available yet — please contact us to pay");
+
+    if (active.name === "mock") {
+      const { orderId } = await this.gateway.createOrder({ amount: link.amount, reference: link.id });
+      await this.prisma.paymentLink.update({ where: { id: link.id }, data: { gatewayOrderId: orderId } });
+      return { orderId, amount: link.amount, gateway: "mock" };
+    }
+
+    const booking = await this.prisma.booking.findUniqueOrThrow({ where: { id: link.bookingId }, include: { customer: true } });
+    if (booking.currency !== "INR") throw AppError.conflict("Online payment is only available for bookings in rupees — please contact us to pay");
+    // One order per link. Reusing it means a payment started in an older browser tab still matches this link, and the customer can never pay the same link twice.
+    const orderId = isCashfreeOrderId(link.gatewayOrderId) ? link.gatewayOrderId : orderIdFor(link.id);
+    try {
+      const paymentSessionId = isCashfreeOrderId(link.gatewayOrderId)
+        ? (await active.client.fetchOrderSession(orderId)).paymentSessionId
+        : (
+            await active.client.createOrder({
+              orderId,
+              amount: link.amount,
+              customer: { id: booking.customerId.replace(/-/g, ""), name: booking.customer.fullName, email: booking.customer.email, phone: booking.customer.phone },
+              returnUrl: this.url(token),
+              notifyUrl: `${this.config.get("APP_URL").replace(/\/$/, "")}/api/v1/webhooks/payments/cashfree`,
+              expiresAt: link.expiresAt,
+              note: `Booking ${booking.refNo}`,
+            })
+          ).paymentSessionId;
+      if (!isCashfreeOrderId(link.gatewayOrderId)) await this.prisma.paymentLink.update({ where: { id: link.id }, data: { gatewayOrderId: orderId } });
+      return { orderId, amount: link.amount, gateway: "cashfree", cashfree: { paymentSessionId, mode: active.client.mode } };
+    } catch (error) {
+      this.logger.error(`Couldn't start a Cashfree payment for link ${link.id}: ${error instanceof Error ? error.message : error}`);
+      throw new AppError(HttpStatus.BAD_GATEWAY, "GATEWAY_ERROR", "We couldn't start the payment. Please try again in a moment.");
+    }
   }
 
   /**
@@ -187,20 +267,97 @@ export class PaymentLinksService {
     return this.view(token);
   }
 
-  // ─── Webhook ──────────────────────────────────────────────────────────────
+  /**
+   * Step 2 with Cashfree: Checkout told the browser it finished. That is only a hint — Cashfree itself is asked what happened to this
+   * order before anything is recorded. If it can't be reached or no payment has succeeded yet, nothing happens here and the webhook or
+   * the reconciliation job records it when it has.
+   */
+  async confirmCheckout(token: string, input: ConfirmCheckoutInput): Promise<PublicPaymentLink> {
+    const link = await this.findByToken(token);
+    const active = await this.gateways.active();
+    if (active?.name !== "cashfree") throw AppError.conflict("Online payments aren't available");
+    if (link.gatewayOrderId !== input.orderId) throw AppError.conflict("Start the payment again");
+    try {
+      const paid = (await active.client.fetchOrderPayments(input.orderId)).find((p) => p.payment_status === "SUCCESS");
+      if (paid) await this.processEvent(capturedEventFromPayment(paid, input.orderId));
+    } catch (error) {
+      if (!(error instanceof GatewayError)) throw error;
+      this.logger.warn(`Couldn't confirm order ${input.orderId} with Cashfree yet: ${error.message}`);
+    }
+    return this.view(token);
+  }
 
-  /** Entry point for gateway events. Verifies the signature, ignores repeats, then credits the booking. */
-  async handleGatewayEvent(event: GatewayEvent, signature: string): Promise<{ status: "processed" | "duplicate" | "ignored" }> {
+  // ─── Webhooks ─────────────────────────────────────────────────────────────
+
+  /** Entry point for the test gateway's events. Verifies the signature, then records. */
+  async handleGatewayEvent(event: GatewayEvent, signature: string): Promise<EventResult> {
     if (!this.gateway.verify(event, signature)) throw new AppError(HttpStatus.UNAUTHORIZED, "INVALID_SIGNATURE", "Signature check failed");
+    return this.processEvent(event);
+  }
 
+  /** Entry point for Cashfree. The signature covers the timestamp and the exact bytes Cashfree sent, so it is checked before the body is even parsed. */
+  async handleCashfreeWebhook(rawBody: Buffer | undefined, signature: string | undefined, timestamp: string | undefined): Promise<EventResult> {
+    const cashfree = await this.gateways.cashfree();
+    if (!cashfree || !rawBody) throw AppError.notFound("Gateway");
+    if (!cashfree.client.verifyWebhookSignature(rawBody, timestamp, signature)) throw new AppError(HttpStatus.UNAUTHORIZED, "INVALID_SIGNATURE", "Signature check failed");
+    let body: unknown;
+    try {
+      body = JSON.parse(rawBody.toString("utf8"));
+    } catch {
+      throw new AppError(HttpStatus.BAD_REQUEST, "BAD_REQUEST", "The webhook body isn't valid JSON");
+    }
+    const refund = refundEventFromWebhook(body);
+    if (refund) return this.refunds.handleEvent(refund);
+    const event = eventFromWebhook(body);
+    return event ? this.processEvent(event) : { status: "ignored" }; // other Cashfree events (dropped checkouts, charges …) are acknowledged and left alone
+  }
+
+  /**
+   * Safety net for a webhook that never arrived (the server was down, the URL was wrong): asks Cashfree about links that have an
+   * order and are still open, and records any successful payment it finds. Safe to run as often as you like.
+   */
+  async reconcileGatewayPayments(): Promise<{ checked: number; recorded: number }> {
+    const cashfree = await this.gateways.cashfree();
+    if (!cashfree?.enabled) return { checked: 0, recorded: 0 };
+    const links = await this.prisma.paymentLink.findMany({
+      where: { gatewayOrderId: { startsWith: "mk_" }, status: { in: ["ACTIVE", "EXPIRED"] }, createdAt: { gt: new Date(Date.now() - 7 * 24 * HOUR) } },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    });
+    let recorded = 0;
+    for (const link of links) {
+      try {
+        const payments = await cashfree.client.fetchOrderPayments(link.gatewayOrderId!);
+        const captured = payments.find((p) => p.payment_status === "SUCCESS");
+        if (captured && (await this.processEvent(capturedEventFromPayment(captured, link.gatewayOrderId!))).status === "processed") recorded++;
+      } catch (error) {
+        this.logger.warn(`Reconciliation skipped link ${link.id}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    if (recorded > 0) this.logger.log(`Reconciliation recorded ${recorded} payment(s) the webhook missed`);
+    return { checked: links.length, recorded };
+  }
+
+  /** Records a gateway event once, however many times and by whatever route it arrives. */
+  private async processEvent(event: GatewayEvent): Promise<EventResult> {
     // The unique (channel, externalId) row is the idempotency guard: a second delivery of this event stops here.
     let inboundId: string;
     try {
-      inboundId = (await this.prisma.inboundEvent.create({ data: { channel: "PAYMENT_GATEWAY", externalId: event.eventId, payload: event as unknown as Prisma.InputJsonValue } })).id;
+      inboundId = (await this.prisma.inboundEvent.create({ data: { channel: "PAYMENT_GATEWAY", externalId: event.dedupeKey ?? event.eventId, payload: event as unknown as Prisma.InputJsonValue } })).id;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { status: "duplicate" };
       throw error;
     }
+    try {
+      return await this.applyEvent(event, inboundId);
+    } catch (error) {
+      // Nothing was recorded. Forget the event so the gateway's retry (or the next reconciliation) can try again instead of being turned away as a repeat.
+      await this.prisma.inboundEvent.delete({ where: { id: inboundId } }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async applyEvent(event: GatewayEvent, inboundId: string): Promise<EventResult> {
     const finish = (status: "PROCESSED" | "IGNORED" | "FAILED", error?: string) =>
       this.prisma.inboundEvent.update({ where: { id: inboundId }, data: { status, error: error ?? null, processedAt: new Date() } });
 
@@ -224,10 +381,15 @@ export class PaymentLinksService {
 
     // Money has arrived, so it is recorded even if the link had expired while the customer was paying.
     const payment = await this.prisma.$transaction(async (tx) => {
+      // The money counts towards the customer's invoice, so its balance drops, reminders stop and the lead is won. With exactly one open
+      // invoice on the booking there is no doubt which it is for; with none or several, staff assign it by hand.
+      const open = await tx.invoice.findMany({ where: { bookingId: link.bookingId, status: "ISSUED" }, select: { id: true }, take: 2 });
+      const invoiceId = open.length === 1 ? open[0]!.id : null;
       const created = await tx.payment.create({
         data: {
           receiptNo: await this.sequences.next("receipt", tx),
           bookingId: link.bookingId,
+          invoiceId,
           direction: "COLLECTION",
           method: "GATEWAY",
           amount: link.amount,
@@ -248,13 +410,18 @@ export class PaymentLinksService {
     });
     await finish("PROCESSED");
 
-    await this.payments.sendReceipt(payment.id);
-    await this.mail.sendToStaff(["OPS_MANAGER", "SUPER_ADMIN", "ACCOUNTS"], () =>
-      emails.onlinePaymentToStaff({ customerName: link.booking.customer.fullName, bookingRef: link.booking.refNo, amount: link.amount, receiptNo: payment.receiptNo, url: `${this.config.get("APP_URL")}/admin/bookings/${link.bookingId}` }),
-    );
+    // The money is already recorded; a failed email must not make the gateway think the webhook failed.
+    try {
+      await this.payments.closeLeadIfInvoicePaid(payment.invoiceId);
+      await this.payments.sendReceipt(payment.id);
+      await this.mail.sendToStaff(["OPS_MANAGER", "SUPER_ADMIN", "ACCOUNTS"], () =>
+        emails.onlinePaymentToStaff({ customerName: link.booking.customer.fullName, bookingRef: link.booking.refNo, amount: link.amount, receiptNo: payment.receiptNo, url: `${this.config.get("APP_URL")}/admin/bookings/${link.bookingId}` }),
+      );
+    } catch (error) {
+      this.logger.error(`Payment ${payment.receiptNo} was recorded but its emails failed: ${error instanceof Error ? error.message : error}`);
+    }
     return { status: "processed" };
   }
-
   private async findByToken(token: string): Promise<PaymentLink> {
     const link = await this.prisma.paymentLink.findUnique({ where: { token } });
     if (!link) throw AppError.notFound("Payment link");

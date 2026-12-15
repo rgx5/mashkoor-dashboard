@@ -46,6 +46,8 @@ function CustomerForm({ customer, onDone }: { customer?: CustomerDetail; onDone:
           preferredChannel: customer.preferredChannel,
           city: customer.city,
           state: customer.state,
+          gstin: customer.gstin,
+          billingAddress: customer.billingAddress,
           source: customer.source,
           ownerId: customer.owner?.id ?? null,
           notes: customer.notes,
@@ -117,7 +119,11 @@ function CustomerForm({ customer, onDone }: { customer?: CustomerDetail; onDone:
           ))}
         </SelectField>
         <TextField label="City" {...register("city")} />
-        <TextField label="State" {...register("state")} />
+        <TextField label="State" hint="Decides CGST + SGST or IGST on their invoices" {...register("state")} />
+        <TextField label="GSTIN" hint="Optional. For a GST invoice to a business" error={formState.errors.gstin?.message} {...register("gstin")} />
+        <div className="sm:col-span-2">
+          <TextareaField label="Billing address" hint="Optional. Printed on their invoices" rows={2} error={formState.errors.billingAddress?.message} {...register("billingAddress")} />
+        </div>
         <SelectField label="Source" {...register("source")}>
           {LEAD_SOURCES.map((s) => (
             <option key={s} value={s}>
