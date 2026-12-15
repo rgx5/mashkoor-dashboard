@@ -30,6 +30,7 @@ const SUBJECT_FEATURE: Record<string, StaffFeature> = {
   FinanceEntry: "accounts",
   ForexTransaction: "forex",
   VisaCase: "visas",
+  TravellerDocument: "bookings",
   Supplier: "suppliers",
   Partner: "partners",
   Destination: "catalog",

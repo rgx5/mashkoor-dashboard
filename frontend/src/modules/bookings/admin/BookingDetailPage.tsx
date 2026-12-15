@@ -23,6 +23,7 @@ import { Badge, Card, EmptyState } from "@/core/ui/layout";
 import { BackLink, DetailList } from "@/core/ui/misc";
 import { FullPageSpinner } from "@/core/ui/Spinner";
 import { BookingPaymentsPanel } from "@/modules/payments";
+import { TravellerDocumentsPanel } from "@/modules/traveller-docs/TravellerDocumentsPanel";
 import { TripExperiencePanel } from "./TripExperiencePanel";
 import { useBookingPayments } from "@/modules/payments/api";
 import { useVisaCases, VisaCaseDialog } from "@/modules/visas";
@@ -30,6 +31,7 @@ import { useAddBookingItem, useBooking, useChangeBookingStatus, useRemoveBooking
 import { ItemCostDialog } from "./ItemCostDialog";
 import { openBookingVoucher } from "../voucher";
 import { BookingItemBuilder } from "./BookingItemBuilder";
+import { confirmAction } from "@/core/ui/ask";
 
 const statusTone = (status: BookingStatus) =>
   status === "CONFIRMED" || status === "COMPLETED" ? "green" : status === "CANCELLED" || status === "FAILED" ? "red" : status === "INQUIRY" ? "neutral" : "plum";
@@ -172,7 +174,7 @@ export function BookingDetailPage() {
                         <button
                           type="button"
                           aria-label="Remove item"
-                          onClick={() => window.confirm("Remove this item?") && withToast(removeItem.mutateAsync({ id: booking.id, itemId: item.id }), "Item removed")}
+                          onClick={async () => (await confirmAction("Remove this item?")) && withToast(removeItem.mutateAsync({ id: booking.id, itemId: item.id }), "Item removed")}
                         >
                           <Trash2 className="h-4 w-4 text-ink-500 hover:text-red-600" aria-hidden />
                         </button>
@@ -188,6 +190,7 @@ export function BookingDetailPage() {
 
           {ability.can("collect", "Booking") && <BookingPaymentsPanel bookingId={booking.id} />}
           {ability.can("read", "VisaCase") && <VisaCasesPanel bookingId={booking.id} travelers={booking.travelers} />}
+          {ability.can("read", "TravellerDocument") && <TravellerDocumentsPanel bookingId={booking.id} travelers={booking.travelers} />}
           <TripExperiencePanel bookingId={booking.id} />
         </div>
 

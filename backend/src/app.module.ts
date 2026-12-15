@@ -32,6 +32,7 @@ import { PricingModule } from "./modules/pricing/pricing.module";
 import { ReportsModule } from "./modules/reports/reports.module";
 import { SearchModule } from "./modules/search/search.module";
 import { TasksModule } from "./modules/tasks/tasks.module";
+import { TravellerDocsModule } from "./modules/traveller-docs/traveller-docs.module";
 import { TripExperienceModule } from "./modules/trip-experience/trip-experience.module";
 import { SetupModule } from "./modules/setup/setup.module";
 import { SuppliersModule } from "./modules/suppliers/suppliers.module";
@@ -80,6 +81,7 @@ const isProduction = process.env.NODE_ENV === "production";
     ForexModule,
     ContactsModule,
     TripExperienceModule,
+    TravellerDocsModule,
     VisasModule,
     SuppliersModule,
     AutomationsModule,

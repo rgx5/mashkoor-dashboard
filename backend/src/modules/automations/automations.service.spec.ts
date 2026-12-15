@@ -54,7 +54,7 @@ function build() {
   };
   // Only one copy here, so every claim succeeds; the real thing is tested on a database.
   const leases = { runExclusive: async (_name: string, job: () => Promise<unknown>) => ({ ran: true, value: await job() }), held: async () => [] };
-  const service = new AutomationsService(prisma as never, { get: () => "development" } as never, {} as never, { record: async ({ action }: Row) => void audits.push(action) } as never, leases as never);
+  const service = new AutomationsService(prisma as never, { get: () => "development" } as never, {} as never, { record: async ({ action }: Row) => void audits.push(action) } as never, leases as never, {} as never);
   return { service, settings, rulesRows, runs, actions, audits };
 }
 
@@ -79,7 +79,7 @@ describe("everything starts off", () => {
     const s = build();
     const o = await s.service.overview(NOON);
     expect(o.control).toMatchObject({ masterEnabled: false, paused: false, customerDailyCap: 1 });
-    expect(o.rules).toHaveLength(5);
+    expect(o.rules).toHaveLength(6);
     expect(o.rules.every((r) => !r.enabled && r.scheduleState === "off")).toBe(true);
     const act = jest.fn();
     evaluators.proposal_nudge = async () => [candidate("1", { act })];

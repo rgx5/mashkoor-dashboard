@@ -23,6 +23,7 @@ import { AuditService } from "../../core/audit/audit.service";
 import type { RequestUser } from "../../core/auth/request-user";
 import { AppConfig } from "../../core/config/app-config.service";
 import { AppError } from "../../core/http/app-error";
+import { FieldEncryptionService } from "../../core/crypto/field-encryption.service";
 import { LeaseService } from "../../core/jobs/lease.service";
 import { MailService } from "../../core/mail/mail.service";
 import { PrismaService } from "../../core/prisma/prisma.service";
@@ -64,6 +65,7 @@ export class AutomationsService implements OnModuleInit {
     private readonly mail: MailService,
     private readonly audit: AuditService,
     private readonly leases: LeaseService,
+    private readonly fields: FieldEncryptionService,
   ) {}
 
   /** A run that was in progress when the server stopped can never finish: say so, rather than showing "running" forever. */
@@ -233,7 +235,7 @@ export class AutomationsService implements OnModuleInit {
       if (trigger !== "PREVIEW" && def.contactsCustomer && !inSendingHours(control, now)) {
         note = `Outside the sending hours (${control.sendFromHour}:00 to ${control.sendUntilHour}:00 India time), so nothing was sent.`;
       } else {
-        const candidates = await RULE_EVALUATORS[key]({ prisma: this.prisma, mail: this.mail, config: this.config, now, cfg });
+        const candidates = await RULE_EVALUATORS[key]({ prisma: this.prisma, mail: this.mail, config: this.config, now, cfg, decrypt: (stored) => this.fields.decrypt(stored) });
         for (const candidate of candidates) {
           counts.considered++;
           // A pause or the master switch being turned off stops a pass between records.

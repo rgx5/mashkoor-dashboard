@@ -34,6 +34,7 @@ import type {
   Traveler,
   User,
   VisaCase,
+  TravellerDocument,
 } from "@prisma/client";
 import type { RequestUser } from "../auth/request-user";
 import { featuresUsedBy, gateRules, type GateRule } from "./feature-gate";
@@ -98,6 +99,7 @@ export type AppSubjects =
       ForexTransaction: ForexTransaction;
       Supplier: Supplier;
       VisaCase: VisaCase;
+      TravellerDocument: TravellerDocument;
     }>
   /** Payment gateway keys, automations and other install-level controls. Super Admin only. */
   | "System"
@@ -170,6 +172,8 @@ export class AbilityFactory {
         cannot("refund", "Booking");
         can("manage", "Supplier");
         can("manage", "VisaCase");
+        // Traveller documents: "read" is seeing what is there, "reveal" is opening the file, "update" is approving it.
+        can("manage", "TravellerDocument");
         // M08–M09: partner directory, KYC review and wallet administration.
         can("manage", "Partner");
         // M10 + M12: itineraries and the email log.
@@ -214,6 +218,8 @@ export class AbilityFactory {
         can("read", "Itinerary", { ownerId: null });
         // Can see how a traveller's visa is coming along, and start one; visa docs own the case after that.
         can(["read", "create"], "VisaCase");
+        // Can ask for documents and upload what a customer sends, but not open passports or approve them.
+        can(["read", "create"], "TravellerDocument");
         break;
 
       case "ACCOUNTS":
@@ -253,6 +259,7 @@ export class AbilityFactory {
         can("read", "Booking");
         can(["attach", "notify"], "Booking");
         can(["read", "create", "update"], "VisaCase");
+        can("manage", "TravellerDocument");
         can("read", "Supplier");
         can("read", "Itinerary");
         break;
@@ -270,6 +277,7 @@ export class AbilityFactory {
         can("read", "Booking");
         can("notify", "Booking");
         can("read", "VisaCase");
+        can("read", "TravellerDocument");
         can("read", "Itinerary");
         break;
 

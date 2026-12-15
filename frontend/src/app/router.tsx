@@ -13,6 +13,7 @@ import { SharedItineraryPage } from "@/portals/public/SharedItineraryPage";
 import { NotFoundPage } from "@/portals/public/TokenPages";
 import { ForgotPasswordPage, SetPasswordPage } from "@/portals/shared/PasswordFlows";
 import { PasswordLoginPage } from "@/portals/shared/PasswordLoginPage";
+import { DocumentUploadPage } from "@/portals/public/DocumentUploadPage";
 import { SetupPage } from "@/portals/setup/SetupPage";
 
 const passwordAuthRoutes = (portal: "admin" | "b2b"): RouteObject[] => [
@@ -28,6 +29,7 @@ export const router = createBrowserRouter([
 
   // ─── First-run setup (only does anything on a brand-new install) ───
   { path: "/setup", element: <SetupPage /> },
+  { path: "/u/:token", element: <DocumentUploadPage /> },
 
   // ─── Admin ───
   ...passwordAuthRoutes("admin"),

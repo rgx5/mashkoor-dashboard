@@ -5,7 +5,7 @@ import { z } from "zod";
  * with every option's label, limits and default, so the Automations page can show a control for each one and the server checks the same limits.
  */
 
-export const AUTOMATION_RULE_KEYS = ["deposit_reminder", "proposal_nudge", "proposal_expiring", "lead_no_contact", "lead_stale"] as const;
+export const AUTOMATION_RULE_KEYS = ["deposit_reminder", "proposal_nudge", "proposal_expiring", "lead_no_contact", "lead_stale", "document_reminder"] as const;
 export type AutomationRuleKey = (typeof AUTOMATION_RULE_KEYS)[number];
 
 export interface AutomationOption {
@@ -100,6 +100,18 @@ export const AUTOMATION_RULES: Record<AutomationRuleKey, AutomationRuleDef> = {
     options: [
       { key: "afterDays", label: "Quiet for", help: "Days since the last contact, stage change or creation.", type: "number", unit: "days", min: 1, max: 90, default: 5 },
       { key: "dueInHours", label: "Task is due in", help: "Hours from when the task is created.", type: "number", unit: "hours", min: 1, max: 168, default: 24 },
+    ],
+  },
+  document_reminder: {
+    key: "document_reminder",
+    title: "Missing documents reminder",
+    summary: "Emails the customer, with their upload link, while required documents are still missing or were rejected.",
+    audience: "customer",
+    contactsCustomer: true,
+    trigger: "A booking with a needed-by date, required documents still outstanding, and a working upload link",
+    options: [
+      { key: "startDaysBeforeDue", label: "Start reminding", help: "Days before the needed-by date. Reminders carry on after it passes, until the trip.", type: "number", unit: "days", min: 0, max: 60, default: 7 },
+      { key: "repeatEveryDays", label: "Repeat every", help: "Days between reminders for the same booking.", type: "number", unit: "days", min: 1, max: 30, default: 3 },
     ],
   },
 };

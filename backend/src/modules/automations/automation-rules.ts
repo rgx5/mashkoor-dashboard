@@ -2,6 +2,7 @@ import { OPEN_LEAD_STAGES, type AutomationConfig, type AutomationRuleKey } from 
 import type { AppConfig } from "../../core/config/app-config.service";
 import type { MailService } from "../../core/mail/mail.service";
 import { emails } from "../../core/mail/templates";
+import { itemStatus } from "../traveller-docs/domain/checklist-rules";
 import type { PrismaService } from "../../core/prisma/prisma.service";
 
 const HOUR = 3_600_000;
@@ -15,11 +16,13 @@ export interface RuleContext {
   config: AppConfig;
   now: Date;
   cfg: AutomationConfig;
+  /** Reads a stored link back into text (the upload link is kept encrypted so it can be resent). */
+  decrypt?: (stored: string) => string;
 }
 
 /** One thing a rule would do for one record. A rule returns these without doing anything; the engine decides whether to act. */
 export interface Candidate {
-  entityType: "Itinerary" | "Lead" | "PaymentLink";
+  entityType: "Itinerary" | "Lead" | "PaymentLink" | "Booking";
   entityId: string;
   /** "QT-12 · Asha Patil": how the log names it. */
   label: string;
@@ -282,10 +285,57 @@ async function leadStale(ctx: RuleContext): Promise<Candidate[]> {
   return out;
 }
 
+async function documentReminder(ctx: RuleContext): Promise<Candidate[]> {
+  const { now, cfg, prisma } = ctx;
+  const start = num(cfg, "startDaysBeforeDue");
+  const every = num(cfg, "repeatEveryDays");
+  const lists = await prisma.documentChecklist.findMany({
+    where: {
+      dueDate: { not: null, lte: new Date(now.getTime() + start * DAY) },
+      booking: { status: { notIn: ["CANCELLED", "COMPLETED", "FAILED"] }, OR: [{ travelFrom: null }, { travelFrom: { gt: now } }] },
+    },
+    include: { booking: { select: { id: true, refNo: true, travelFrom: true, travelTo: true, customer: { select: { id: true, fullName: true, email: true } } } }, items: { include: { document: true, traveler: { select: { firstName: true } } } } },
+    take: BATCH,
+  });
+  const out: Candidate[] = [];
+  for (const list of lists) {
+    const b = list.booking;
+    const outstanding = list.items.filter((i) => i.required && ["REQUESTED", "REJECTED", "EXPIRED"].includes(itemStatus(i.kind, i.document, b, now)));
+    if (outstanding.length === 0) continue;
+    const travellers = new Set(list.items.map((i) => i.travelerId)).size;
+    const missing = outstanding.map((i) => (travellers > 1 ? `${i.traveler.firstName}: ${i.label}` : i.label));
+    const link = await prisma.documentUploadLink.findUnique({ where: { bookingId: b.id } });
+    const live = link && !link.revokedAt && link.expiresAt > now && ctx.decrypt ? link : null;
+    out.push({
+      entityType: "Booking",
+      entityId: b.id,
+      label: `${b.refNo} · ${b.customer.fullName} · ${outstanding.length} missing`,
+      dedupeKey: `docs:${b.id}:${Math.floor(now.getTime() / (every * DAY))}`,
+      customerKey: `c:${b.customer.id}`,
+      kind: "SENT",
+      describe: `Email ${b.customer.email ?? "(no address)"} a reminder for ${missing.join(", ")}`,
+      skipReason: !live ? "There is no working upload link. Make one on the booking." : !b.customer.email ? "No email address on file" : undefined,
+      act: async () => {
+        await ctx.mail.send({
+          ...emails.documentReminder({ customerName: b.customer.fullName, tripLabel: b.refNo, missing, dueDate: list.dueDate, url: `${ctx.config.get("APP_URL").replace(/\/$/, "")}/u/${ctx.decrypt!(live!.tokenEnc)}` }),
+          to: b.customer.email!,
+          toName: b.customer.fullName,
+          dedupeKey: `auto:document_reminder:${b.id}:${Math.floor(now.getTime() / (every * DAY))}`,
+          entityType: "Booking",
+          entityId: b.id,
+        });
+        return `Emailed ${b.customer.email}`;
+      },
+    });
+  }
+  return out;
+}
+
 export const RULE_EVALUATORS: Record<AutomationRuleKey, (ctx: RuleContext) => Promise<Candidate[]>> = {
   deposit_reminder: depositReminder,
   proposal_nudge: proposalNudge,
   proposal_expiring: proposalExpiring,
   lead_no_contact: leadNoContact,
   lead_stale: leadStale,
+  document_reminder: documentReminder,
 };

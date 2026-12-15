@@ -136,7 +136,7 @@ export const emails = {
   refundFailedToStaff: (p: { customerName: string; bookingRef: string; amount: number; receiptNo: string; reason: string; url: string }) =>
     build("payment.refund_failed", `Refund failed: ${inr(p.amount)} on ${p.bookingRef}`, {
       heading: "A refund did not go through",
-      paragraphs: [`The ${inr(p.amount)} refund to ${p.customerName} for booking ${p.bookingRef} (${p.receiptNo}) was not completed. ${p.reason}`, "The customer has not been paid back yet. Please check it in Razorpay and, if needed, pay them another way and record the refund by hand."],
+      paragraphs: [`The ${inr(p.amount)} refund to ${p.customerName} for booking ${p.bookingRef} (${p.receiptNo}) was not completed. ${p.reason}`, "The customer has not been paid back yet. Please check it in Cashfree and, if needed, pay them another way and record the refund by hand."],
       cta: { label: "Open booking", url: p.url },
     }),
 
@@ -154,6 +154,42 @@ export const emails = {
       heading: p.last ? "Your deposit link expires soon" : "A quick reminder about your deposit",
       paragraphs: [`Hi ${firstName(p.customerName)},`, `Your deposit of ${inr(p.amount)} for "${p.title}" hasn't been paid yet. It secures your booking.`, `The link is valid until ${day(p.expiresAt)}. If you have already paid, thank you, and please ignore this message.`],
       cta: { label: `Pay ${inr(p.amount)}`, url: p.payUrl },
+    }),
+
+  documentLink: (p: { customerName: string; tripLabel: string; url: string; expiresAt: Date; usesEmailCode: boolean }) =>
+    build("documents.link", `Please send your documents for ${p.tripLabel}`, {
+      heading: "Your documents, in one place",
+      paragraphs: [
+        `Hi ${firstName(p.customerName)},`,
+        `To prepare your trip (${p.tripLabel}) we need a few documents from each traveller, such as passports and photographs. You can upload them from your phone using the button below.`,
+        p.usesEmailCode ? "For your security we will email you a 6-digit code when you open the page." : "Our team will give you a PIN to open the page.",
+        `The page is open until ${day(p.expiresAt)}. It only lets you send files; nobody else can see them from it.`,
+      ],
+      cta: { label: "Upload documents", url: p.url },
+    }),
+
+  documentCode: (p: { code: string }) =>
+    build("documents.code", `${p.code} is your document upload code`, {
+      heading: "Your upload code",
+      paragraphs: [`Your code is ${p.code}. It works for 10 minutes. If you did not ask for it, you can ignore this email.`],
+    }),
+
+  documentsUploaded: (p: { customerName: string; refNo: string; count: number; url: string }) =>
+    build("documents.uploaded", `${p.customerName} sent documents (${p.refNo})`, {
+      heading: "New documents to review",
+      paragraphs: [`${p.customerName} uploaded ${p.count} file${p.count === 1 ? "" : "s"} for booking ${p.refNo}. They wait for your review.`],
+      cta: { label: "Open the booking", url: p.url },
+    }),
+
+  documentReminder: (p: { customerName: string; tripLabel: string; missing: string[]; dueDate: Date | null; url: string }) =>
+    build("automation.document_reminder", `Documents still needed for ${p.tripLabel}`, {
+      heading: "A few documents are still missing",
+      paragraphs: [
+        `Hi ${firstName(p.customerName)},`,
+        `We are still waiting for: ${p.missing.join(", ")}.${p.dueDate ? ` Please send them by ${day(p.dueDate)}.` : ""}`,
+        "You can upload them from your phone using the button below. If you have already sent them, thank you, and please ignore this message.",
+      ],
+      cta: { label: "Upload documents", url: p.url },
     }),
 
   proposalNudge: (p: { customerName: string; title: string; url: string; validUntil: Date | null; agentName: string | null }) =>

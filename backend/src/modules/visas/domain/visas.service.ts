@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { accessibleBy } from "@casl/prisma";
 import { subject } from "@casl/ability";
 import type { Paginated, VisaCase as VisaCaseDto, VisaCaseData, VisaCaseListQuery, VisaCasePublic, VisaCaseUpdateData, VisaChecklistItem } from "@mashkoor/shared";
@@ -11,6 +11,8 @@ import { AppError } from "../../../core/http/app-error";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { AbilityFactory } from "../../../core/rbac/ability.factory";
 import { BookingsService } from "../../bookings/domain/bookings.service";
+import { guessKind } from "../../traveller-docs/domain/checklist-rules";
+import { TravellerDocumentsService } from "../../traveller-docs/domain/traveller-documents.service";
 
 const include = {
   booking: { select: { id: true, refNo: true, customerId: true, customer: { select: { id: true, refNo: true, fullName: true } } } },
@@ -57,18 +59,31 @@ const toDto = (v: VisaCaseWithRefs): VisaCaseDto => ({
 /** Visa and document tracking: a checklist and application status per traveller on a booking. */
 @Injectable()
 export class VisasService {
+  private readonly logger = new Logger("Visas");
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly abilities: AbilityFactory,
     private readonly audit: AuditService,
     private readonly bookings: BookingsService,
+    private readonly documents: TravellerDocumentsService,
   ) {}
+
+  /** A checklist line counts as received when the traveller's document for it has been approved on the booking's document list. */
+  private async withDocuments<T extends { checklist: VisaChecklistItem[]; traveler: { id: string } }>(rows: T[], bookingOf: (row: T) => string): Promise<T[]> {
+    const approved = await this.documents.approvedFor(rows.map((r) => ({ bookingId: bookingOf(r), travelerId: r.traveler.id })));
+    return rows.map((r) => {
+      const found = approved.get(`${bookingOf(r)}:${r.traveler.id}`);
+      if (!found) return r;
+      return { ...r, checklist: r.checklist.map((c) => ({ ...c, received: c.received || found.labels.has(c.label) || (guessKind(c.label) !== "OTHER" && found.kinds.has(guessKind(c.label))) })) };
+    });
+  }
 
   /** A customer's or B2B partner's own view of the visa cases on one of their bookings — no internal notes or assignee. */
   async listForBooking(actor: RequestUser, bookingId: string): Promise<VisaCasePublic[]> {
     await this.bookings.findAccessible(actor, bookingId, "read");
     const rows = await this.prisma.visaCase.findMany({ where: { bookingId }, include, orderBy: [{ createdAt: "desc" }] });
-    return rows.map(toPublicDto);
+    return this.withDocuments(rows.map(toPublicDto), () => bookingId);
   }
 
   async list(actor: RequestUser, query: VisaCaseListQuery): Promise<Paginated<VisaCaseDto>> {
@@ -89,7 +104,7 @@ export class VisasService {
       this.prisma.visaCase.count({ where }),
     ]);
 
-    return { data: rows.map(toDto), meta: { page: query.page, pageSize: query.pageSize, total } };
+    return { data: await this.withDocuments(rows.map(toDto), (r) => r.booking.id), meta: { page: query.page, pageSize: query.pageSize, total } };
   }
 
   async create(actor: RequestUser, input: VisaCaseData): Promise<VisaCaseDto> {
@@ -121,7 +136,9 @@ export class VisasService {
       include,
     });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "visa_case.created", entityType: "VisaCase", entityId: visaCase.id, after: { bookingId: input.bookingId, travelerId: input.travelerId, country: input.country } });
-    return toDto(visaCase);
+    // The checklist lives on the booking's document list too, so the customer can send these from the upload link.
+    await this.documents.addVisaCaseItems(input.bookingId, input.travelerId, input.checklist.map((c) => c.label)).catch((error) => this.logger.warn(`Could not add the visa checklist to the document list: ${error instanceof Error ? error.message : error}`));
+    return (await this.withDocuments([toDto(visaCase)], (r) => r.booking.id))[0]!;
   }
 
   async update(actor: RequestUser, id: string, input: VisaCaseUpdateData): Promise<VisaCaseDto> {
@@ -159,6 +176,6 @@ export class VisasService {
     if (input.status && input.status !== existing.status) {
       await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "visa_case.status_changed", entityType: "VisaCase", entityId: id, before: { status: existing.status }, after: { status: input.status } });
     }
-    return toDto(visaCase);
+    return (await this.withDocuments([toDto(visaCase)], (r) => r.booking.id))[0]!;
   }
 }

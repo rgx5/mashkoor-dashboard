@@ -249,6 +249,8 @@ model Traveler {
 
   bookings  Booking[]  @relation("BookingTravelers")
   visaCases VisaCase[]
+  documents      TravellerDocument[]
+  checklistItems DocumentChecklistItem[]
 
   @@index([customerId])
 }
@@ -935,6 +937,8 @@ model Booking {
   updates        TripUpdate[]
   documents      BookingDocument[]
   visaCases      VisaCase[]
+  documentChecklist DocumentChecklist?
+  uploadLink        DocumentUploadLink?
 
   @@index([status, ownerId])
   @@index([customerId])
@@ -1768,4 +1772,105 @@ model Supplier {
   financeEntries FinanceEntry[]
 
   @@index([archivedAt, name])
+}
+
+// ─── Traveller documents ─────────────────────────────────────────────────────
+
+enum TravellerDocumentKind {
+  PASSPORT
+  PHOTO
+  PAN
+  VACCINATION
+  RELATIONSHIP_PROOF
+  VISA
+  OTHER
+}
+
+enum DocumentReviewStatus {
+  UPLOADED
+  APPROVED
+  REJECTED
+}
+
+/// A file that belongs to a person, reused across trips. Bytes live in StorageService (encrypted on disk).
+model TravellerDocument {
+  id           String                @id @default(uuid(7)) @db.Uuid
+  travelerId   String                @db.Uuid
+  traveler     Traveler              @relation(fields: [travelerId], references: [id], onDelete: Cascade)
+  kind         TravellerDocumentKind
+  label        String
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String                @unique
+  sha256       String
+  expiresOn    DateTime?             @db.Date
+  status       DocumentReviewStatus  @default(UPLOADED)
+  rejectReason String?
+  uploadedById String?               @db.Uuid
+  reviewedById String?               @db.Uuid
+  reviewedAt   DateTime?
+  createdAt    DateTime              @default(now())
+
+  items DocumentChecklistItem[]
+
+  @@index([travelerId, kind])
+}
+
+/// What a booking still needs from its travellers.
+model DocumentChecklist {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  bookingId    String    @unique @db.Uuid
+  booking      Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  templateName String?
+  dueDate      DateTime? @db.Date
+  createdById  String?   @db.Uuid
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  items DocumentChecklistItem[]
+}
+
+model DocumentChecklistItem {
+  id          String                @id @default(uuid(7)) @db.Uuid
+  checklistId String                @db.Uuid
+  checklist   DocumentChecklist     @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  travelerId  String                @db.Uuid
+  traveler    Traveler              @relation(fields: [travelerId], references: [id], onDelete: Cascade)
+  kind        TravellerDocumentKind
+  label       String
+  required    Boolean               @default(true)
+  documentId  String?               @db.Uuid
+  document    TravellerDocument?    @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  createdAt   DateTime              @default(now())
+
+  @@unique([checklistId, travelerId, kind, label])
+  @@index([documentId])
+}
+
+enum UploadVerifyMode {
+  EMAIL
+  PIN
+}
+
+/// The one link a customer uses to send documents for a booking. The link itself is kept encrypted (so staff can resend it);
+/// lookups use its hash. Opening it asks for a code or PIN first, and it only ever accepts uploads.
+model DocumentUploadLink {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  bookingId      String           @unique @db.Uuid
+  booking        Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  tokenHash      String           @unique
+  tokenEnc       String
+  verifyMode     UploadVerifyMode @default(EMAIL)
+  pinHash        String?
+  codeHash       String?
+  codeExpiresAt  DateTime?
+  codeSentAt     DateTime?
+  failedAttempts Int              @default(0)
+  lockedUntil    DateTime?
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  lastUsedAt     DateTime?
+  createdById    String?          @db.Uuid
+  createdAt      DateTime         @default(now())
 }
