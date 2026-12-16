@@ -1,6 +1,7 @@
 import type { B2BFlightAvailability, B2BRoomAvailability, ItineraryDetail, ItineraryInput, ItineraryListQuery, ItineraryRow, Paginated, PaymentLinkRow, QuoteInventorySearchQuery, QuoteTransportOption } from "@mashkoor/shared";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, download, saveFile } from "@/core/api/client";
+import { sessionStore } from "@/core/auth/session-store";
 
 const admin = api("admin");
 const key = ["admin", "itineraries"] as const;
@@ -39,3 +40,18 @@ export const useConvertItinerary = () => useInvalidating((id: string) => admin.p
 export async function downloadQuotation(id: string, fileName: string, breakup = true) {
   saveFile(await download("admin", `/api/v1/admin/itineraries/${id}/pdf`, breakup ? {} : { breakup: "false" }), fileName);
 }
+
+// ─── Flight screenshots on a quotation ───────────────────────────────────────
+
+export const useUploadFlightImage = () =>
+  useInvalidating(async ({ id, file, lineId }: { id: string; file: File; lineId: string }) => {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("lineId", lineId);
+    const res = await fetch(`/api/v1/admin/itineraries/${id}/flight-images`, { method: "POST", headers: { Authorization: `Bearer ${sessionStore.get("admin").accessToken ?? ""}` }, body });
+    const json = (await res.json().catch(() => ({}))) as { message?: string };
+    if (!res.ok) throw new Error(json.message ?? "Upload failed");
+    return json as { id: string; caption: string | null };
+  });
+export const useDeleteFlightImage = () => useInvalidating(({ id, imageId }: { id: string; imageId: string }) => admin.delete<void>(`/itineraries/${id}/flight-images/${imageId}`));
+export const fetchFlightImage = (id: string, imageId: string) => download("admin", `/api/v1/admin/itineraries/${id}/flight-images/${imageId}`);

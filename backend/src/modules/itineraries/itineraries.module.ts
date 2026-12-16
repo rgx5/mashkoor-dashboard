@@ -1,5 +1,6 @@
 import { RequireFeatures } from "../../core/features/require-features";
-import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Module, Req, Res, StreamableFile } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Module, Req, Res, StreamableFile, UploadedFile, UseInterceptors } from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
 import { ApiTags } from "@nestjs/swagger";
 import { Throttle } from "@nestjs/throttler";
 import {
@@ -29,7 +30,10 @@ import { BookingsModule } from "../bookings/bookings.module";
 import { CustomersModule } from "../customers/customers.module";
 import { CompanyModule } from "../company/company.module";
 import { PaymentsModule } from "../payments/payments.module";
+import { FlightImagesService } from "./domain/flight-images.service";
 import { ItinerariesService } from "./domain/itineraries.service";
+import { sendFile } from "../../core/http/send-file";
+import { FLIGHT_IMAGE_MAX_BYTES } from "@mashkoor/shared";
 import { QuotationPdfService } from "./domain/quotation-pdf.service";
 
 const duplicateSchema = z.object({ customerId: z.uuid().nullable().optional(), leadId: z.uuid().nullable().optional() });
@@ -41,7 +45,29 @@ export class AdminItinerariesController {
   constructor(
     private readonly itineraries: ItinerariesService,
     private readonly quotations: QuotationPdfService,
+    private readonly images: FlightImagesService,
   ) {}
+
+  /** Screenshots of flight details, printed on the quotation. */
+  @Post(":id/flight-images")
+  @CheckAbility("update", "Itinerary")
+  @UseInterceptors(FileInterceptor("file", { limits: { fileSize: FLIGHT_IMAGE_MAX_BYTES } }))
+  addFlightImage(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Body("lineId") lineId: string | undefined, @UploadedFile() file?: Express.Multer.File) {
+    return this.images.add(actor, id, file, lineId);
+  }
+
+  @Get(":id/flight-images/:imageId")
+  @CheckAbility("read", "Itinerary")
+  async flightImage(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Param("imageId", ParseUUIDPipe) imageId: string, @Res({ passthrough: true }) res: Response) {
+    return sendFile(res, await this.images.read(actor, id, imageId));
+  }
+
+  @Delete(":id/flight-images/:imageId")
+  @HttpCode(204)
+  @CheckAbility("update", "Itinerary")
+  removeFlightImage(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Param("imageId", ParseUUIDPipe) imageId: string) {
+    return this.images.remove(actor, id, imageId);
+  }
 
   @Get()
   @CheckAbility("read", "Itinerary")
@@ -93,8 +119,10 @@ export class AdminItinerariesController {
 
   @Post(":id/duplicate")
   @CheckAbility("create", "Itinerary")
-  duplicate(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodPipe(duplicateSchema)) body: z.output<typeof duplicateSchema>) {
-    return this.itineraries.duplicate(actor, id, body);
+  async duplicate(@CurrentUser() actor: RequestUser, @Param("id", ParseUUIDPipe) id: string, @Body(new ZodPipe(duplicateSchema)) body: z.output<typeof duplicateSchema>) {
+    const copy = await this.itineraries.duplicate(actor, id, body);
+    await this.images.copyAll(actor, id, copy.id);
+    return this.itineraries.get(actor, copy.id);
   }
 
   @Post(":id/share")
@@ -151,7 +179,16 @@ export class PublicItinerariesController {
   constructor(
     private readonly itineraries: ItinerariesService,
     private readonly quotations: QuotationPdfService,
+    private readonly images: FlightImagesService,
   ) {}
+
+  /** A flight screenshot on the shared quotation. The token is the credential; a draft, archived or unknown link gets a 404. */
+  @Get(":token/images/:imageId")
+  async flightImage(@Param("token") token: string, @Param("imageId", ParseUUIDPipe) imageId: string, @Res({ passthrough: true }) res: Response) {
+    const file = await this.images.readForToken(token, imageId);
+    res.set({ "Content-Type": file.mimeType, "Content-Length": String(file.data.length), "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300", "Cross-Origin-Resource-Policy": "cross-origin" });
+    return new StreamableFile(file.data);
+  }
 
   /** `?preview=1` is a staff member looking at their own proposal: it is not counted as a visit and sends no alert. */
   @Get(":token")
@@ -204,7 +241,7 @@ export class B2CItinerariesController {
 @Module({
   imports: [ActivitiesModule, CustomersModule, BookingsModule, CompanyModule, PaymentsModule],
   controllers: [AdminItinerariesController, PublicItinerariesController, B2CItinerariesController],
-  providers: [ItinerariesService, QuotationPdfService],
+  providers: [ItinerariesService, QuotationPdfService, FlightImagesService],
   exports: [ItinerariesService],
 })
 export class ItinerariesModule {}

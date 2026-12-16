@@ -165,13 +165,23 @@ export function SharedItineraryPage() {
           </Section>
         )}
 
-        {trip.flights.length > 0 && (
+        {(trip.flights.length > 0 || trip.flightImages.length > 0) && (
           <Section title="Flights">
+            {trip.flightImages.length > 0 && (
+              <ul className="mb-3 space-y-3">
+                {trip.flightImages.map((image) => (
+                  <li key={image.id} className="overflow-hidden rounded-lg border border-line">
+                    <img src={`/api/v1/public/itineraries/${token}/images/${image.id}`} alt="Flight details" className="mx-auto max-h-[28rem] w-full object-contain" loading="lazy" />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {trip.flights.length > 0 && (
             <div className="-mx-1 overflow-x-auto">
               <table className="w-full min-w-[34rem] text-left text-xs sm:text-sm">
                 <thead className="text-ink-500">
                   <tr>
-                    {["Trip", "From", "Departs", "To", "Arrives", "Airline", "Baggage"].map((h) => (
+                    {["Trip", "From", "Departs", "To", "Arrives", "Flight", "Stops", "Baggage"].map((h) => (
                       <th key={h} className="px-1 py-1.5 font-semibold">
                         {h}
                       </th>
@@ -186,13 +196,15 @@ export function SharedItineraryPage() {
                       <td className="px-1 py-2">{f.departureAt}</td>
                       <td className="px-1 py-2">{f.arrivalCity}</td>
                       <td className="px-1 py-2">{f.arrivalAt}</td>
-                      <td className="px-1 py-2">{f.airline}</td>
+                      <td className="px-1 py-2">{[f.airline, f.flightNumber].filter(Boolean).join(" · ")}</td>
+                      <td className="px-1 py-2">{[f.stops, f.layover && `Layover ${f.layover}`].filter(Boolean).join(" · ")}</td>
                       <td className="px-1 py-2">{[f.handCarry && `Hand ${f.handCarry}`, f.checkInBaggage && `Check-in ${f.checkInBaggage}`, f.zamzam && `Zamzam ${f.zamzam}`].filter(Boolean).join(" · ")}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            )}
           </Section>
         )}
 

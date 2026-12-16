@@ -27,7 +27,10 @@ export function InventoryPicker({
   productType,
   disabled,
   onPick,
+  startClosed = false,
 }: {
+  /** Start as a button, even on an empty line. */
+  startClosed?: boolean;
   kind: "HOTEL" | "FLIGHT" | "TRANSPORT";
   attrs: ItineraryLineAttrs;
   productType: ProductType;
@@ -35,7 +38,7 @@ export function InventoryPicker({
   onPick: (change: Partial<ItineraryLineAttrs>, unitPrice: number) => void;
 }) {
   const alreadyFilled = kind === "HOTEL" ? Boolean(attrs.hotel) : kind === "FLIGHT" ? Boolean(attrs.airline) : Boolean(attrs.vehicle);
-  const [open, setOpen] = useState(!alreadyFilled);
+  const [open, setOpen] = useState(!alreadyFilled && !startClosed);
   const [city, setCity] = useState(attrs.city ?? "");
   const [checkIn, setCheckIn] = useState(attrs.checkIn ?? "");
   const [checkOut, setCheckOut] = useState(attrs.checkOut ?? "");
@@ -60,7 +63,7 @@ export function InventoryPicker({
   if (!open) {
     return (
       <Button type="button" size="sm" variant="secondary" onClick={() => setOpen(true)}>
-        <Search className="h-4 w-4" aria-hidden /> Search again in our {kind === "HOTEL" ? "hotels" : kind === "FLIGHT" ? "flights" : "transport"}
+        <Search className="h-4 w-4" aria-hidden /> {alreadyFilled ? "Search again in our" : "Pick from our"} {kind === "HOTEL" ? "hotels" : kind === "FLIGHT" ? "flights" : "transport"}
       </Button>
     );
   }
@@ -75,7 +78,7 @@ export function InventoryPicker({
         <p className="flex items-center gap-2 text-sm font-semibold text-plum-800">
           <Icon className="h-4 w-4" aria-hidden /> Pick from our {noun}
         </p>
-        {alreadyFilled && (
+        {(alreadyFilled || startClosed) && (
           <button type="button" onClick={() => setOpen(false)} className="text-xs font-semibold text-plum-700 hover:underline">
             Hide
           </button>

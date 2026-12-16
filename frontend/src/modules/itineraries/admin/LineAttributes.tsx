@@ -21,7 +21,7 @@ const PICKED: Partial<Record<ItineraryLine["kind"], { key: "ratePeriodId" | "fli
  * The fields a line needs for its type — sector and dates for an air ticket, room type and stay for a hotel, a plan for meals,
  * a vehicle for transport — and a preview of the text they produce on the quotation. "Other" lines stay free text.
  */
-export function LineAttributes({ line, disabled, productType = "HOLIDAY", onChange }: { line: ItineraryLine; disabled: boolean; productType?: ProductType; onChange: (changes: Partial<ItineraryLine>) => void }) {
+export function LineAttributes({ line, disabled, productType = "HOLIDAY", flat = false, onChange }: { /** No grey box, and our inventory search stays folded until asked for. */ flat?: boolean; line: ItineraryLine; disabled: boolean; productType?: ProductType; onChange: (changes: Partial<ItineraryLine>) => void }) {
   const kind = line.kind ?? "OTHER";
   const a: ItineraryLineAttrs = line.attrs ?? {};
   if (kind === "OTHER") return null;
@@ -54,7 +54,7 @@ export function LineAttributes({ line, disabled, productType = "HOLIDAY", onChan
   const mealsTo = (checkOut: string) => set({ checkOut, days: daysBetweenInclusive(a.checkIn, checkOut) ?? a.days });
 
   return (
-    <div className="mt-3 space-y-3 rounded-lg bg-surface p-3">
+    <div className={flat ? "space-y-4" : "mt-3 space-y-3 rounded-lg bg-surface p-3"}>
       {(kind === "HOTEL" || kind === "FLIGHT" || kind === "TRANSPORT") && <InventoryPicker kind={kind} attrs={a} productType={productType} disabled={disabled} onPick={pick} />}
       <div className="grid gap-3 sm:grid-cols-3">
         {kind === "FLIGHT" && (
@@ -142,6 +142,9 @@ export function LineAttributes({ line, disabled, productType = "HOLIDAY", onChan
         )}
       </div>
 
+      {flat && QUANTITY_MEANS[kind] && <p className="rounded-lg bg-plum-50 px-3 py-2 text-xs text-plum-800">{QUANTITY_MEANS[kind]}</p>}
+      {!flat && (
+        <>
       <TextField label="Extra note" hint="Optional, printed under the line" disabled={disabled} value={a.notes ?? ""} onChange={(e) => set({ notes: e.target.value })} />
 
       <div className="rounded-lg border border-line bg-white px-3 py-2">
@@ -150,6 +153,8 @@ export function LineAttributes({ line, disabled, productType = "HOLIDAY", onChan
         {line.detail && <p className="text-xs whitespace-pre-line text-ink-500">{line.detail}</p>}
       </div>
       {QUANTITY_MEANS[kind] && <p className="text-xs text-ink-500">{QUANTITY_MEANS[kind]}</p>}
+        </>
+      )}
     </div>
   );
 }

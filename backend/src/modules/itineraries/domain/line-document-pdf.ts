@@ -67,6 +67,8 @@ export interface LineDocument {
   /** Payments already received, on an invoice. A refund is shown as money going back. */
   payments?: { date: string; details: string; amount: number; refund?: boolean }[];
   flights?: FlightSegment[];
+  /** Screenshots of flight details (PNG or JPEG), printed under the flights table. */
+  flightImages?: Buffer[];
   hotels?: HotelStay[];
   /** Heading of the hotel distance column: "From Haram" for Makkah and Madinah stays, otherwise just "Distance". */
   hotelDistanceLabel?: string;
@@ -83,6 +85,22 @@ export interface LineDocument {
  * table. `breakup` true prints every item with its own price, discount, tax and total; false prints the same items with
  * their quantities but no prices, and one price at the bottom.
  */
+/** Width and height of a PNG or JPEG, read from its header. Throws for anything else, which the caller treats as "leave it out". */
+export function imageSize(buf: Buffer): { width: number; height: number } {
+  if (buf.length > 24 && buf.subarray(1, 4).toString("latin1") === "PNG") return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) throw new Error("bad JPEG");
+      const marker = buf[i + 1]!;
+      // Start-of-frame markers (not DHT/JPG/DAC) carry the size.
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return { height: buf.readUInt16BE(i + 5), width: buf.readUInt16BE(i + 7) };
+      i += 2 + buf.readUInt16BE(i + 2);
+    }
+  }
+  throw new Error("unsupported image");
+}
+
 export async function renderLineDocument(profile: CompanyProfile, d: LineDocument, breakup: boolean, title: string): Promise<Buffer> {
   const fonts = findFonts();
   const doc = new PDFDocument({ size: "A4", margin: M, bufferPages: true, info: { Title: title, Author: profile.name } });
@@ -396,26 +414,51 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
   }
 
   // ── Flights and hotels, when they were filled in ──────────────────────
-  if (d.flights?.length) {
+  if (d.flights?.length || d.flightImages?.length) {
     section("Flights");
-    // The Zamzam allowance only matters on Umrah and Hajj tickets; when no flight has one, the column is dropped.
-    const showZamzam = d.flights.some((f) => f.zamzam);
-    // Wider columns when there is no Zamzam column to make room for, so city names and dates wrap less.
-    const fw = showZamzam ? [58, 58, 56, 56, 56, 54, 46, 44] : [50, 68, 74, 68, 74, 66, 44, 0];
-    table(
-      [
-        { label: "Trip", width: fw[0]! },
-        { label: "From", width: fw[1]! },
-        { label: "Departs", width: fw[2]! },
-        { label: "To", width: fw[3]! },
-        { label: "Arrives", width: fw[4]! },
-        { label: "Airline", width: fw[5]! },
-        { label: "Hand bag", width: fw[6]! },
-        { label: "Bag", width: showZamzam ? fw[7]! : W - fw.slice(0, 7).reduce((a, b) => a + b, 0) },
-        ...(showZamzam ? [{ label: "Zamzam", width: W - fw.reduce((a, b) => a + b, 0) }] : []),
-      ],
-      d.flights.map((f) => [f.tripType, f.departureCity, f.departureAt, f.arrivalCity, f.arrivalAt, f.airline, f.handCarry, f.checkInBaggage, ...(showZamzam ? [f.zamzam] : [])]),
-    );
+    if (d.flights?.length) {
+      // Fixed widths for the short columns; baggage takes what is left, so a long Zamzam allowance wraps instead of squeezing the rest.
+      const fw = [46, 62, 62, 62, 62, 72, 62];
+      table(
+        [
+          { label: "Trip", width: fw[0]! },
+          { label: "From", width: fw[1]! },
+          { label: "Departs", width: fw[2]! },
+          { label: "To", width: fw[3]! },
+          { label: "Arrives", width: fw[4]! },
+          { label: "Flight", width: fw[5]! },
+          { label: "Stops", width: fw[6]! },
+          { label: "Baggage", width: W - fw.reduce((a, b) => a + b, 0) },
+        ],
+        d.flights.map((f) => [
+          f.tripType,
+          f.departureCity,
+          f.departureAt,
+          f.arrivalCity,
+          f.arrivalAt,
+          [f.airline, f.flightNumber].filter(Boolean).join("\n"),
+          [f.stops, f.layover && `Layover ${f.layover}`].filter(Boolean).join("\n"),
+          [f.handCarry && `Hand ${f.handCarry}`, f.checkInBaggage && `Check-in ${f.checkInBaggage}`, f.zamzam && `Zamzam ${f.zamzam}`].filter(Boolean).join("\n"),
+        ]),
+      );
+    }
+    // Screenshots of the airline's own itinerary, each in a bordered box as wide as the page allows and never split across pages.
+    for (const image of d.flightImages ?? []) {
+      try {
+        const { width, height } = imageSize(image);
+        const scale = Math.min((W - PAD * 2) / width, 340 / height, 1.5);
+        const w = width * scale;
+        const h = height * scale;
+        if (d.flights?.length || doc.y > 0) doc.y += 8;
+        ensure(h + PAD * 2);
+        const y0 = doc.y;
+        rect(M, y0, W, h + PAD * 2);
+        doc.image(image, M + (W - w) / 2, y0 + PAD, { width: w, height: h });
+        doc.y = y0 + h + PAD * 2;
+      } catch {
+        /* an image the PDF can't read is left out rather than failing the whole quotation */
+      }
+    }
   }
   if (d.hotels?.length) {
     section("Hotels");
