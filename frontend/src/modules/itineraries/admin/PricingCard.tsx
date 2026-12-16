@@ -1,5 +1,5 @@
 import { BASE_CURRENCY, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, itineraryTotal, quoteCost, type CurrencyRow, type FlightImageRow, type ItineraryLineKind, type ProductType, type QuoteLine } from "@mashkoor/shared";
-import { ChevronsDownUp, ChevronsUpDown, Package, Plus } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, Plus } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { formatINR } from "@/core/format";
 import { Button } from "@/core/ui/Button";
@@ -78,29 +78,14 @@ export function PricingCard({
 
   return (
   <Shell className="rounded-xl border border-line bg-white p-5">
-    <div className={`flex flex-wrap justify-between gap-3 ${table ? "items-center" : "items-start"}`}>
-      <div className={table ? "flex items-center gap-4" : ""}>
-        {table && (
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-plum-50 text-plum-700">
-            <Package className="h-5 w-5" aria-hidden />
-          </span>
-        )}
-        <h2 className={table ? "text-lg font-bold text-ink-900" : "text-base font-semibold"}>{table ? "Items" : "Pricing"}</h2>
-        <p className={table && lines.length > 0 ? "hidden" : "text-xs text-ink-500"}>
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h2 className="text-lg font-bold text-ink-900">Pricing</h2>
+        <p className="text-xs text-ink-500">
           {lines.length === 0 ? emptyHint : `${lines.length} line${lines.length > 1 ? "s" : ""} · ${formatINR(subtotal)}`}
         </p>
       </div>
-      {table && lines.length > 1 && (
-        <div className="flex gap-4 text-xs font-semibold text-plum-700">
-          <button type="button" className="hover:underline" onClick={() => setOpenLines(new Set(lines.map((_, n) => n)))}>
-            Expand all
-          </button>
-          <button type="button" className="hover:underline" onClick={() => setOpenLines(new Set())}>
-            Collapse all
-          </button>
-        </div>
-      )}
-      {!table && lines.length > 1 && (
+      {lines.length > 1 && (
         <div className="flex gap-2">
           <Button size="sm" variant="secondary" onClick={() => setOpenLines(new Set(lines.map((_, n) => n)))}>
             <ChevronsUpDown className="h-4 w-4" aria-hidden /> Expand all
@@ -117,16 +102,8 @@ export function PricingCard({
       <option value="Travel insurance" />
       <option value="Ziyarat" />
     </datalist>
-    {table && lines.length > 0 && (
-      <div className="mt-3 grid grid-cols-[minmax(0,1fr)_40px_96px_104px_84px] gap-3 px-2 pb-2 text-xs text-ink-500">
-        <span>Item</span>
-        <span className="text-right">Qty</span>
-        <span className="text-right">Price</span>
-        <span className="text-right">Amount</span>
-      </div>
-    )}
     {lines.length === 0 && !table && <p className="mt-4 rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-ink-500">No lines yet. Add a flight, hotel or anything else below.</p>}
-    <ul className={table ? "divide-y divide-line border-t border-line empty:hidden" : "mt-4 space-y-3"}>
+    <ul className="mt-4 space-y-3 empty:hidden">
       {lines.map((l, i) => (
         <LineItem
           key={i}

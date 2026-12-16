@@ -51,7 +51,7 @@ interface Props {
   line: QuoteLine;
   showCost: boolean;
   open: boolean;
-  /** Render as a row of the invoice-style table. */
+  /** The quotation editor’s version of the opened item: service tiles, grouped fields, total and Done. */
   table?: boolean;
   bad: boolean;
   canEdit: boolean;
@@ -98,28 +98,9 @@ export function LineItem({ index, count, line: l, open, table = false, bad, canE
   const recompute = (foreignAmount: number | null, fxRate: number | null) => onChange({ foreignAmount, fxRate, unitPrice: foreignAmount != null && fxRate ? Math.round(foreignAmount * fxRate) : 0 });
 
   const photos = flightImages.filter((image) => image.lineId && image.lineId === l.id).length;
-  const sub = [ITINERARY_LINE_KIND_LABELS[kind], (l.discount ?? 0) > 0 && `${formatINR(l.discount ?? 0)} off`, (l.taxPercent ?? 0) > 0 && `${l.taxPercent}% tax`, foreign && l.foreignAmount != null && `${currency} ${l.foreignAmount}`, photos > 0 && `${photos} photo${photos > 1 ? "s" : ""}`].filter(Boolean).join(" · ");
 
   return (
-    <li className={table ? cn("group", bad && "rounded-lg outline-2 outline-red-400") : cn("group overflow-hidden rounded-xl border bg-white", bad ? "border-2 border-red-400" : open ? "border-plum-300" : "border-line")}>
-      {table ? (
-        <button type="button" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} line ${index + 1}`} className="group/row grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_40px_96px_104px_84px] items-center gap-3 rounded-lg px-2 py-3 text-left text-sm transition hover:bg-plum-50/60">
-          <span className="min-w-0">
-            <span className={cn("block truncate font-medium", l.description ? "text-ink-900" : "text-ink-300")}>{l.description || `New ${ITINERARY_LINE_KIND_LABELS[kind].toLowerCase()} line`}</span>
-            <span className="block truncate text-xs text-ink-500">
-              {sub}
-              {problem && <span className="ml-2 font-semibold text-amber-700">{problem}</span>}
-            </span>
-          </span>
-          <span className="text-right text-ink-700">{l.quantity}</span>
-          <span className="text-right text-ink-700">{formatINR(l.unitPrice)}</span>
-          <span className="text-right font-medium text-ink-900">{formatINR(total)}</span>
-          <span className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-plum-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-plum-700 transition group-hover/row:border-plum-700 group-hover/row:bg-plum-700 group-hover/row:text-white">
-            {open ? "Close" : "Edit"}
-            <ChevronDown className={cn("h-3.5 w-3.5 transition", open && "rotate-180")} aria-hidden />
-          </span>
-        </button>
-      ) : (
+    <li className={cn("group overflow-hidden rounded-xl border bg-white shadow-sm", bad ? "border-2 border-red-400" : open ? "border-plum-300" : "border-line")}>
       <div className={cn("flex items-center gap-2 px-3 py-2.5", open ? "bg-plum-50/60" : "hover:bg-surface")}>
         <button type="button" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} line ${index + 1}`} className="flex min-w-0 flex-1 items-center gap-3 text-left">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-ink-900 text-xs font-semibold text-white">{index + 1}</span>
@@ -135,6 +116,12 @@ export function LineItem({ index, count, line: l, open, table = false, bad, canE
                 {l.quantity} × {formatINR(l.unitPrice)}
                 {foreign && l.foreignAmount != null && <span className="text-ink-400"> ({currency} {l.foreignAmount})</span>}
               </span>
+              {photos > 0 && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>{photos} photo{photos > 1 ? "s" : ""}</span>
+                </>
+              )}
               {problem && (
                 <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
                   <AlertCircle className="h-3.5 w-3.5" aria-hidden /> {problem}
@@ -165,12 +152,11 @@ export function LineItem({ index, count, line: l, open, table = false, bad, canE
           </span>
         )}
       </div>
-      )}
 
       {open && (
-        <div className={table ? "mt-1 mb-4 space-y-6 rounded-xl border border-plum-300 bg-white p-5" : "space-y-5 border-t border-line p-4"}>
+        <div className={table ? "space-y-6 border-t border-line p-5" : "space-y-5 border-t border-line p-4"}>
           {table && (
-            <div className="-mx-5 -mt-5 space-y-3 rounded-t-xl border-b border-line bg-plum-50/50 px-5 py-4">
+            <div className="-mx-5 -mt-5 space-y-3 border-b border-line bg-plum-50/50 px-5 py-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-ink-700">Service type</p>
                 {canEdit && (
