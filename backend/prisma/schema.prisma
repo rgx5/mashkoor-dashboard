@@ -1215,6 +1215,24 @@ enum ItineraryStatus {
 
 /// Day-wise trip plan with priced lines, shared with a customer through `/i/:token`.
 /// `days` = [{ day, title, description }]; `lines` = [{ description, quantity, unitPrice }].
+/// A screenshot of flight details attached to a quotation (PNG or JPEG), kept in encrypted file storage.
+model ItineraryImage {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  itineraryId String    @db.Uuid
+  itinerary   Itinerary @relation(fields: [itineraryId], references: [id], onDelete: Cascade)
+  /// The air-ticket item (line id inside the quotation) this photo belongs to.
+  lineId      String?
+  storageKey  String
+  sha256      String
+  mimeType    String
+  size        Int
+  caption     String?
+  createdById String?   @db.Uuid
+  createdAt   DateTime  @default(now())
+
+  @@index([itineraryId, createdAt])
+}
+
 model Itinerary {
   id                    String          @id @default(uuid(7)) @db.Uuid
   refNo                 String          @unique
@@ -1256,6 +1274,7 @@ model Itinerary {
   /// Flight legs and hotel stays printed as tables on the quotation.
   flights               Json            @default("[]")
   hotels                Json            @default("[]")
+  flightImages          ItineraryImage[]
   totalPrice            Int             @default(0)
   /// The currency the customer is quoted the final amount in; "INR" = rupees. totalPrice above stays in rupees.
   quoteCurrency       String          @default("INR")

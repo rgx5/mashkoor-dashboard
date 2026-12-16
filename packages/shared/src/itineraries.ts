@@ -267,11 +267,26 @@ export const flightSegmentSchema = z.object({
   arrivalCity: z.string().trim().max(60).default(""),
   arrivalAt: z.string().trim().max(40).default(""),
   airline: z.string().trim().max(60).default(""),
+  flightNumber: z.string().trim().max(30).default(""),
+  /** "Direct", or "Via Dubai". */
+  stops: z.string().trim().max(60).default(""),
+  /** How long the wait between flights is, e.g. "3h 20m". */
+  layover: z.string().trim().max(40).default(""),
   handCarry: z.string().trim().max(30).default(""),
   checkInBaggage: z.string().trim().max(30).default(""),
   zamzam: z.string().trim().max(30).default(""),
 });
 export type FlightSegment = z.output<typeof flightSegmentSchema>;
+
+/** A screenshot of flight details attached to a quotation, printed with it instead of (or as well as) typing each leg. */
+export const FLIGHT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const FLIGHT_IMAGE_MAX_COUNT = 4;
+export interface FlightImageRow {
+  /** The air-ticket item this photo is attached to. */
+  lineId: string | null;
+  id: string;
+  caption: string | null;
+}
 
 /** Rows of the hotel table on the quotation. */
 export const hotelStaySchema = z.object({
@@ -430,6 +445,8 @@ export interface ItineraryDetail extends ItineraryRow {
   fullPaymentDueDate: string | null;
   paymentSchedule: PaymentScheduleItem[];
   flights: FlightSegment[];
+  /** Screenshots of flight details; the picture itself is fetched separately. */
+  flightImages: FlightImageRow[];
   hotels: HotelStay[];
   sharedAt: string | null;
   lastViewedAt: string | null;
@@ -460,6 +477,8 @@ export interface PublicItinerary {
   notes: string | null;
   adjustment: number;
   flights: FlightSegment[];
+  /** Ids of the flight screenshots; each is fetched at `/api/v1/public/itineraries/:token/images/:id`. */
+  flightImages: { id: string }[];
   hotels: HotelStay[];
   /** "From Haram" for Makkah and Madinah stays, otherwise "Distance". */
   hotelDistanceLabel: string;

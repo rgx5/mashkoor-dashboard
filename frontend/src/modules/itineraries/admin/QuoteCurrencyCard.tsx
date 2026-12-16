@@ -2,7 +2,6 @@ import { BASE_CURRENCY, formatMoney, isForeignQuote, quoteFinalAmount, round2, t
 import { formatINR } from "@/core/format";
 import { Button } from "@/core/ui/Button";
 import { inputClass } from "@/core/ui/form";
-import { Card } from "@/core/ui/layout";
 
 /**
  * The currency the customer is quoted the final amount in. The lines above stay in rupees; the PDF and the shared link
@@ -21,7 +20,7 @@ export function QuoteCurrencyCard({ value, total, currencies, canEdit, onChange 
   };
 
   return (
-    <Card className="grid gap-4 p-5 sm:grid-cols-3">
+    <div className="grid gap-4 sm:grid-cols-3">
       <div className="sm:col-span-3">
         <h2 className="text-base font-semibold">Final amount currency</h2>
         <p className="text-xs text-ink-500">What the customer sees on the PDF and the shared link. Your books, bookings and invoices stay in rupees.</p>
@@ -66,6 +65,6 @@ export function QuoteCurrencyCard({ value, total, currencies, canEdit, onChange 
           </div>
         </>
       )}
-    </Card>
+    </div>
   );
 }

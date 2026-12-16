@@ -1,8 +1,10 @@
-import { BASE_CURRENCY, describeLine, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, lineMultiplier, lineTotal, ratedUnitPrice, type CurrencyRow, type ItineraryLineKind, type ProductType, type QuoteLine } from "@mashkoor/shared";
-import { AlertCircle, BedDouble, Bus, ChevronDown, Copy, FileCheck2, Package, Plane, Trash2, Utensils, type LucideIcon } from "lucide-react";
+import { BASE_CURRENCY, describeLine, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, lineMultiplier, lineTotal, ratedUnitPrice, type CurrencyRow, type FlightImageRow, type ItineraryLineKind, type ProductType, type QuoteLine } from "@mashkoor/shared";
+import { AlertCircle, BedDouble, Bus, ChevronDown, Copy, FileCheck2, Image as ImageIcon, IndianRupee, Package, Plane, StickyNote, Trash2, Utensils, type LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { formatINR } from "@/core/format";
 import { cn } from "@/core/ui/cn";
 import { Field, inputClass } from "@/core/ui/form";
+import { FlightScreenshots } from "./FlightScreenshots";
 import { LineAttributes } from "./LineAttributes";
 
 export const KIND_ICON: Record<ItineraryLineKind, LucideIcon> = { FLIGHT: Plane, HOTEL: BedDouble, MEALS: Utensils, TRANSPORT: Bus, VISA: FileCheck2, OTHER: Package };
@@ -16,6 +18,23 @@ export const KIND_TONE: Record<ItineraryLineKind, string> = {
   VISA: "bg-indigo-50 text-indigo-700 border-indigo-200",
   OTHER: "bg-surface text-ink-700 border-line",
 };
+
+/** Heading over an item's own fields, in the quotation editor. */
+const DETAILS_TITLE: Record<ItineraryLineKind, string> = { FLIGHT: "Flight details", HOTEL: "Hotel details", MEALS: "Meal details", TRANSPORT: "Transport details", VISA: "Visa details", OTHER: "Item details" };
+
+const toolButton = "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-ink-700 transition hover:bg-white disabled:opacity-40 disabled:hover:bg-transparent";
+
+/** A group heading inside an open item: tinted icon and bold title. */
+function GroupTitle({ icon: GroupIcon, children }: { icon: LucideIcon; children: ReactNode }) {
+  return (
+    <h4 className="flex items-center gap-2.5 text-[15px] font-bold text-ink-900">
+      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-plum-50 text-plum-700">
+        <GroupIcon className="h-4 w-4" aria-hidden />
+      </span>
+      <span>{children}</span>
+    </h4>
+  );
+}
 
 const iconButton = "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-white text-ink-700 transition hover:bg-plum-50 disabled:opacity-40 disabled:hover:bg-white";
 
@@ -32,10 +51,15 @@ interface Props {
   line: QuoteLine;
   showCost: boolean;
   open: boolean;
+  /** Render as a row of the invoice-style table. */
+  table?: boolean;
   bad: boolean;
   canEdit: boolean;
   productType: ProductType;
   currencies: CurrencyRow[];
+  /** The saved quotation, and the flight photos on it, for an air ticket item to attach its own. */
+  itineraryId?: string;
+  flightImages?: FlightImageRow[];
   onToggle: () => void;
   onChange: (changes: Partial<QuoteLine>) => void;
   onRemove: () => void;
@@ -47,7 +71,7 @@ interface Props {
  * A priced line on a quotation. Collapsed it is a single row — number, type, what it is, quantity × price, total — so a long
  * quotation can be scanned and reordered; opened it shows the fields grouped as Item, then Price.
  */
-export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, productType, currencies, onToggle, onChange: apply, onRemove, onDuplicate, onMove }: Props) {
+export function LineItem({ index, count, line: l, open, table = false, bad, canEdit, showCost, productType, currencies, itineraryId, flightImages = [], onToggle, onChange: apply, onRemove, onDuplicate, onMove }: Props) {
   // A hotel or meals line priced per night / per day re-works its unit price whenever the rate or the length of stay changes.
   const onChange = (changes: Partial<QuoteLine>) => {
     const merged = { ...l, ...changes };
@@ -73,8 +97,29 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, 
   };
   const recompute = (foreignAmount: number | null, fxRate: number | null) => onChange({ foreignAmount, fxRate, unitPrice: foreignAmount != null && fxRate ? Math.round(foreignAmount * fxRate) : 0 });
 
+  const photos = flightImages.filter((image) => image.lineId && image.lineId === l.id).length;
+  const sub = [ITINERARY_LINE_KIND_LABELS[kind], (l.discount ?? 0) > 0 && `${formatINR(l.discount ?? 0)} off`, (l.taxPercent ?? 0) > 0 && `${l.taxPercent}% tax`, foreign && l.foreignAmount != null && `${currency} ${l.foreignAmount}`, photos > 0 && `${photos} photo${photos > 1 ? "s" : ""}`].filter(Boolean).join(" · ");
+
   return (
-    <li className={cn("overflow-hidden rounded-xl border bg-white shadow-sm", bad ? "border-2 border-red-400" : open ? "border-plum-300" : "border-line")}>
+    <li className={table ? cn("group", bad && "rounded-lg outline-2 outline-red-400") : cn("group overflow-hidden rounded-xl border bg-white", bad ? "border-2 border-red-400" : open ? "border-plum-300" : "border-line")}>
+      {table ? (
+        <button type="button" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} line ${index + 1}`} className="group/row grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_40px_96px_104px_84px] items-center gap-3 rounded-lg px-2 py-3 text-left text-sm transition hover:bg-plum-50/60">
+          <span className="min-w-0">
+            <span className={cn("block truncate font-medium", l.description ? "text-ink-900" : "text-ink-300")}>{l.description || `New ${ITINERARY_LINE_KIND_LABELS[kind].toLowerCase()} line`}</span>
+            <span className="block truncate text-xs text-ink-500">
+              {sub}
+              {problem && <span className="ml-2 font-semibold text-amber-700">{problem}</span>}
+            </span>
+          </span>
+          <span className="text-right text-ink-700">{l.quantity}</span>
+          <span className="text-right text-ink-700">{formatINR(l.unitPrice)}</span>
+          <span className="text-right font-medium text-ink-900">{formatINR(total)}</span>
+          <span className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg border border-plum-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-plum-700 transition group-hover/row:border-plum-700 group-hover/row:bg-plum-700 group-hover/row:text-white">
+            {open ? "Close" : "Edit"}
+            <ChevronDown className={cn("h-3.5 w-3.5 transition", open && "rotate-180")} aria-hidden />
+          </span>
+        </button>
+      ) : (
       <div className={cn("flex items-center gap-2 px-3 py-2.5", open ? "bg-plum-50/60" : "hover:bg-surface")}>
         <button type="button" onClick={onToggle} aria-expanded={open} aria-label={`${open ? "Collapse" : "Expand"} line ${index + 1}`} className="flex min-w-0 flex-1 items-center gap-3 text-left">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-ink-900 text-xs font-semibold text-white">{index + 1}</span>
@@ -104,7 +149,7 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, 
           <ChevronDown className={cn("h-5 w-5 shrink-0 text-ink-500 transition", open && "rotate-180")} aria-hidden />
         </button>
         {canEdit && (
-          <span className="flex shrink-0 items-center gap-1 border-l border-line pl-2">
+          <span className="flex shrink-0 items-center gap-1 pl-1">
             <button type="button" className={iconButton} aria-label={`Move line ${index + 1} up`} title="Move up" disabled={index === 0} onClick={() => onMove(-1)}>
               <ChevronDown className="h-4 w-4 rotate-180" aria-hidden />
             </button>
@@ -120,13 +165,48 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, 
           </span>
         )}
       </div>
+      )}
 
       {open && (
-        <div className="space-y-5 border-t border-line p-4">
+        <div className={table ? "mt-1 mb-4 space-y-6 rounded-xl border border-plum-300 bg-white p-5" : "space-y-5 border-t border-line p-4"}>
+          {table && (
+            <div className="-mx-5 -mt-5 space-y-3 rounded-t-xl border-b border-line bg-plum-50/50 px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-ink-700">Service type</p>
+                {canEdit && (
+                  <div className="flex flex-wrap gap-1">
+                    <button type="button" className={toolButton} disabled={index === 0} onClick={() => onMove(-1)}>
+                      <ChevronDown className="h-4 w-4 rotate-180" aria-hidden /> Move up
+                    </button>
+                    <button type="button" className={toolButton} disabled={index === count - 1} onClick={() => onMove(1)}>
+                      <ChevronDown className="h-4 w-4" aria-hidden /> Move down
+                    </button>
+                    <button type="button" className={toolButton} onClick={onDuplicate}>
+                      <Copy className="h-4 w-4" aria-hidden /> Duplicate
+                    </button>
+                    <button type="button" className={cn(toolButton, "text-red-600 hover:bg-red-50")} aria-label={`Remove line ${index + 1}`} onClick={onRemove}>
+                      <Trash2 className="h-4 w-4" aria-hidden /> Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div role="radiogroup" aria-label="Service type" className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                {ITINERARY_LINE_KINDS.map((k) => {
+                  const KindIcon = KIND_ICON[k];
+                  return (
+                    <button key={k} type="button" role="radio" aria-checked={k === kind} disabled={!canEdit} onClick={() => k !== kind && onChange({ kind: k, ...describeLine(k, l.attrs ?? {}) })} className={cn("flex flex-col items-center gap-1.5 rounded-xl border px-2 py-2.5 text-xs font-semibold transition", k === kind ? "border-plum-700 bg-plum-700 text-white" : "border-line bg-white text-ink-700 hover:border-plum-300 hover:text-plum-700")}>
+                      <KindIcon className="h-5 w-5" aria-hidden />
+                      {ITINERARY_LINE_KIND_LABELS[k]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <section aria-label="Item" className="space-y-3">
-            <h4 className="text-xs font-bold tracking-wide text-ink-500 uppercase">Item</h4>
-            <div className="grid gap-3 sm:grid-cols-[200px_1fr]">
-              <Field label="Type">
+            {table ? <GroupTitle icon={Icon}>{DETAILS_TITLE[kind]}</GroupTitle> : <h4 className="text-xs font-bold tracking-wide text-ink-500 uppercase">Item</h4>}
+            <div className={table ? "empty:hidden" : "grid gap-3 sm:grid-cols-[200px_1fr]"}>
+              {!table && <Field label="Type">
                 <select aria-label="Type" className={inputClass} disabled={!canEdit} value={kind} onChange={(e) => onChange({ kind: e.target.value as ItineraryLineKind, ...describeLine(e.target.value as ItineraryLineKind, l.attrs ?? {}) })}>
                   {ITINERARY_LINE_KINDS.map((k) => (
                     <option key={k} value={k}>
@@ -134,14 +214,19 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, 
                     </option>
                   ))}
                 </select>
-              </Field>
+              </Field>}
               {kind === "OTHER" && (
                 <Field label="Description">
                   <input aria-label="Description" list="line-presets" className={inputClass} placeholder="e.g. Laundry, Zamzam, Insurance" disabled={!canEdit} value={l.description} onChange={(e) => onChange({ description: e.target.value })} />
                 </Field>
               )}
             </div>
-            <LineAttributes line={l} disabled={!canEdit} productType={productType} onChange={onChange} />
+            <LineAttributes flat={table} line={l} disabled={!canEdit} productType={productType} onChange={onChange} />
+            {!table && kind === "FLIGHT" && (
+              <Field label="Flight details photo" hint="A screenshot of the flight details, printed on the quotation instead of typing every leg">
+                <FlightScreenshots itineraryId={itineraryId} lineId={l.id} images={flightImages.filter((image) => image.lineId === l.id)} canEdit={canEdit} />
+              </Field>
+            )}
             {kind === "OTHER" && (
               <Field label="Details" hint="Printed under the line on the quotation">
                 <textarea aria-label="Details" rows={3} className={inputClass} placeholder={"e.g.\n1. Air Ticket-Adult-Gulf Airlines Mum to Jed…\n2. Hotel-Triple-Voco Makkah, 16-Sep to 23-Sep, 7 nights"} disabled={!canEdit} value={l.detail ?? ""} onChange={(e) => onChange({ detail: e.target.value })} />
@@ -149,8 +234,8 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, 
             )}
           </section>
 
-          <section aria-label="Price" className="space-y-3 rounded-xl border border-line bg-surface/60 p-3.5">
-            <h4 className="text-xs font-bold tracking-wide text-ink-500 uppercase">Price</h4>
+          <section aria-label="Price" className={table ? "space-y-3 border-t border-line pt-5" : "space-y-3 rounded-xl border border-line bg-surface/60 p-3.5"}>
+            {table ? <GroupTitle icon={IndianRupee}>Price</GroupTitle> : <h4 className="text-xs font-bold tracking-wide text-ink-500 uppercase">Price</h4>}
             {rateable && (
               <label className="flex items-start gap-2 rounded-lg border border-line bg-white px-3 py-2 text-sm text-ink-700">
                 <input type="checkbox" className="mt-0.5 h-4 w-4 accent-plum-600" disabled={!canEdit} checked={rated} onChange={(e) => setRated(e.target.checked)} />
@@ -226,10 +311,12 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, 
               <Field label="SAC" hint="For GST invoices">
                 <input aria-label="SAC code" inputMode="numeric" maxLength={8} className={inputClass} disabled={!canEdit} value={l.sac ?? ""} onChange={(e) => onChange({ sac: e.target.value.replace(/\D/g, "") || null })} />
               </Field>
+              {!table && (
               <div className={cn("flex flex-col justify-end rounded-lg border border-plum-200 bg-white px-3.5 py-2", foreign || rated ? "" : "sm:col-start-4")}>
                 <span className="text-[11px] font-semibold tracking-wide text-ink-500 uppercase">Line total</span>
                 <span className="text-lg font-semibold text-ink-900">{formatINR(total)}</span>
               </div>
+              )}
             </div>
             {showCost && (
               <div className="grid grid-cols-2 gap-3 border-t border-dashed border-line pt-3 sm:grid-cols-4">
@@ -239,6 +326,30 @@ export function LineItem({ index, count, line: l, open, bad, canEdit, showCost, 
               </div>
             )}
           </section>
+          {table && kind !== "OTHER" && (
+            <section aria-label="Photo and note" className="space-y-3 border-t border-line pt-5">
+              <GroupTitle icon={kind === "FLIGHT" ? ImageIcon : StickyNote}>{kind === "FLIGHT" ? "Photo and note" : "Note"} <span className="text-sm font-normal text-ink-500">(optional)</span></GroupTitle>
+              {kind === "FLIGHT" && <FlightScreenshots itineraryId={itineraryId} lineId={l.id} images={flightImages.filter((image) => image.lineId === l.id)} canEdit={canEdit} />}
+              <input aria-label="Extra note" className={inputClass} placeholder="Add a note, printed under this item" disabled={!canEdit} value={l.attrs?.notes ?? ""} onChange={(e) => { const attrs = { ...l.attrs, notes: e.target.value }; onChange({ attrs, ...describeLine(kind, attrs) }); }} />
+            </section>
+          )}
+          {table && (
+            <div className="-mx-5 -mb-5 flex items-center justify-between gap-4 rounded-b-xl border-t border-line bg-surface/60 px-5 py-3">
+              <div className="min-w-0">
+                <p className="text-xs text-ink-500">On the quotation</p>
+                <p className="truncate text-sm font-medium text-ink-900">{[l.description, l.detail?.replace(/\s*\n\s*/g, " · ")].filter(Boolean).join(" · ") || "—"}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-4">
+                <p className="text-right">
+                  <span className="block text-xs text-ink-500">Line total</span>
+                  <span className="text-lg font-semibold text-ink-900">{formatINR(total)}</span>
+                </p>
+                <button type="button" onClick={onToggle} className="rounded-lg bg-plum-700 px-5 py-2 text-sm font-semibold text-white transition hover:bg-plum-800">
+                  Done
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </li>

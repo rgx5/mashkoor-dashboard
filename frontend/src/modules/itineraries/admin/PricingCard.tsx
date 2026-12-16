@@ -1,10 +1,9 @@
-import { BASE_CURRENCY, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, itineraryTotal, quoteCost, type CurrencyRow, type ItineraryLineKind, type ProductType, type QuoteLine } from "@mashkoor/shared";
-import { ChevronsDownUp, ChevronsUpDown } from "lucide-react";
-import { useEffect, useState } from "react";
+import { BASE_CURRENCY, ITINERARY_LINE_KIND_LABELS, ITINERARY_LINE_KINDS, itineraryTotal, quoteCost, type CurrencyRow, type FlightImageRow, type ItineraryLineKind, type ProductType, type QuoteLine } from "@mashkoor/shared";
+import { ChevronsDownUp, ChevronsUpDown, Package, Plus } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { formatINR } from "@/core/format";
 import { Button } from "@/core/ui/Button";
 import { inputClass } from "@/core/ui/form";
-import { Card } from "@/core/ui/layout";
 import { KIND_ICON, KIND_TONE, LineItem } from "./LineItem";
 
 /**
@@ -17,12 +16,17 @@ export function PricingCard({
   canEdit,
   productType,
   currencies,
+  itineraryId,
+  flightImages,
   badLines,
   onClearBad,
   onChange,
   emptyHint = "Each line becomes a booking item if the customer accepts.",
   showCost = false,
+  table = false,
 }: {
+  /** The invoice-style table used by the quotation editor, which shows the totals in its own side panel. */
+  table?: boolean;
   /** Show and edit what each line costs us. Quotations only, and only for people who may see cost. */
   showCost?: boolean;
   lines: QuoteLine[];
@@ -30,6 +34,8 @@ export function PricingCard({
   canEdit: boolean;
   productType: ProductType;
   currencies: CurrencyRow[];
+  itineraryId?: string;
+  flightImages?: FlightImageRow[];
   badLines: Set<number>;
   onClearBad: () => void;
   onChange: (changes: { lines?: QuoteLine[]; adjustment?: number }) => void;
@@ -38,8 +44,7 @@ export function PricingCard({
   /** Which lines are open for editing, by position. Saved documents start with every line collapsed. */
   const [openLines, setOpenLines] = useState<Set<number>>(new Set());
   const subtotal = itineraryTotal(lines, 0);
-  const total = itineraryTotal(lines, adjustment);
-  const { cost, missing } = quoteCost(lines);
+  const Shell = "section";
 
   // A save that failed on certain lines opens them, so the problem is in front of you.
   useEffect(() => {
@@ -72,15 +77,30 @@ export function PricingCard({
   };
 
   return (
-  <Card className="p-5">
-    <div className="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 className="text-base font-semibold">Pricing</h2>
-        <p className="text-xs text-ink-500">
+  <Shell className="rounded-xl border border-line bg-white p-5">
+    <div className={`flex flex-wrap justify-between gap-3 ${table ? "items-center" : "items-start"}`}>
+      <div className={table ? "flex items-center gap-4" : ""}>
+        {table && (
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-plum-50 text-plum-700">
+            <Package className="h-5 w-5" aria-hidden />
+          </span>
+        )}
+        <h2 className={table ? "text-lg font-bold text-ink-900" : "text-base font-semibold"}>{table ? "Items" : "Pricing"}</h2>
+        <p className={table && lines.length > 0 ? "hidden" : "text-xs text-ink-500"}>
           {lines.length === 0 ? emptyHint : `${lines.length} line${lines.length > 1 ? "s" : ""} · ${formatINR(subtotal)}`}
         </p>
       </div>
-      {lines.length > 1 && (
+      {table && lines.length > 1 && (
+        <div className="flex gap-4 text-xs font-semibold text-plum-700">
+          <button type="button" className="hover:underline" onClick={() => setOpenLines(new Set(lines.map((_, n) => n)))}>
+            Expand all
+          </button>
+          <button type="button" className="hover:underline" onClick={() => setOpenLines(new Set())}>
+            Collapse all
+          </button>
+        </div>
+      )}
+      {!table && lines.length > 1 && (
         <div className="flex gap-2">
           <Button size="sm" variant="secondary" onClick={() => setOpenLines(new Set(lines.map((_, n) => n)))}>
             <ChevronsUpDown className="h-4 w-4" aria-hidden /> Expand all
@@ -97,11 +117,20 @@ export function PricingCard({
       <option value="Travel insurance" />
       <option value="Ziyarat" />
     </datalist>
-    {lines.length === 0 && <p className="mt-4 rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-ink-500">No lines yet. Add a flight, hotel or anything else below.</p>}
-    <ul className="mt-4 space-y-3">
+    {table && lines.length > 0 && (
+      <div className="mt-3 grid grid-cols-[minmax(0,1fr)_40px_96px_104px_84px] gap-3 px-2 pb-2 text-xs text-ink-500">
+        <span>Item</span>
+        <span className="text-right">Qty</span>
+        <span className="text-right">Price</span>
+        <span className="text-right">Amount</span>
+      </div>
+    )}
+    {lines.length === 0 && !table && <p className="mt-4 rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-ink-500">No lines yet. Add a flight, hotel or anything else below.</p>}
+    <ul className={table ? "divide-y divide-line border-t border-line empty:hidden" : "mt-4 space-y-3"}>
       {lines.map((l, i) => (
         <LineItem
           key={i}
+          table={table}
           index={i}
           count={lines.length}
           line={l}
@@ -111,6 +140,8 @@ export function PricingCard({
           showCost={showCost}
           productType={productType}
           currencies={currencies}
+          itineraryId={itineraryId}
+          flightImages={flightImages}
           onToggle={() => setOpenLines((prev) => { const next = new Set(prev); if (next.has(i)) next.delete(i); else next.add(i); return next; })}
           onChange={(changes) => setLine(i, changes)}
           onRemove={() => reorderLines(lines.map((_, n) => n).filter((n) => n !== i))}
@@ -119,7 +150,25 @@ export function PricingCard({
         />
       ))}
     </ul>
-    {canEdit && (
+    {canEdit && table && (
+      <div className="mt-3 border-t border-line pt-4">
+        <p className="flex items-center gap-1.5 text-sm font-semibold text-ink-900">
+          <Plus className="h-4 w-4 text-plum-700" aria-hidden /> Add a service
+        </p>
+        <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-6">
+          {ITINERARY_LINE_KINDS.map((k) => {
+            const Icon = KIND_ICON[k];
+            return (
+              <button key={k} type="button" onClick={() => addLine(k)} className="flex flex-col items-center gap-1.5 rounded-xl border border-line bg-white px-2 py-2.5 text-xs font-semibold text-ink-700 transition hover:border-plum-300 hover:bg-plum-50 hover:text-plum-700">
+                <Icon className="h-5 w-5 text-plum-700" aria-hidden />
+                {ITINERARY_LINE_KIND_LABELS[k]}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    )}
+    {canEdit && !table && (
       <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-plum-300 bg-plum-50/40 p-3">
         <span className="mr-1 text-sm font-semibold text-ink-700">Add a line</span>
         {ITINERARY_LINE_KINDS.map((k) => {
@@ -132,39 +181,55 @@ export function PricingCard({
         })}
       </div>
     )}
-    <div className="mt-4 ml-auto max-w-sm space-y-2 rounded-xl border border-line bg-surface/60 p-4 text-sm">
-      <p className="flex justify-between text-ink-700">
+    {!table && (
+      <div className="mt-4 ml-auto max-w-sm rounded-xl border border-line bg-surface/60 p-4">
+        <PricingTotals lines={lines} adjustment={adjustment} canEdit={canEdit} showCost={showCost} onChange={onChange} />
+      </div>
+    )}
+  </Shell>
+  );
+}
+
+/** Subtotal, adjustment, grand total and (for people who may see it) cost. `children` sits directly under the grand total. */
+export function PricingTotals({ lines, adjustment, canEdit, showCost = false, onChange, children }: { lines: QuoteLine[]; adjustment: number; canEdit: boolean; showCost?: boolean; onChange: (changes: { adjustment: number }) => void; children?: ReactNode }) {
+  const subtotal = itineraryTotal(lines, 0);
+  const total = itineraryTotal(lines, adjustment);
+  const { cost, missing } = quoteCost(lines);
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="flex justify-between text-ink-500">
         <span>Subtotal</span>
-        <span className="font-semibold">{formatINR(subtotal)}</span>
+        <span className="text-ink-900">{formatINR(subtotal)}</span>
       </p>
-      <label className="flex items-center justify-between gap-3 text-ink-700">
+      <label className="flex items-center justify-between gap-3 text-ink-500">
         <span>
           Adjustment (₹)
-          <span className="block text-xs text-ink-500">Negative for a discount</span>
+          <span className="block text-xs">Negative for a discount</span>
         </span>
-        <input aria-label="Adjustment" type="number" className={`${inputClass} w-32 text-right`} disabled={!canEdit} value={adjustment} onChange={(e) => onChange({ adjustment: Number(e.target.value) })} />
+        <input aria-label="Adjustment" type="number" className={`${inputClass} w-28 text-right`} disabled={!canEdit} value={adjustment} onChange={(e) => onChange({ adjustment: Number(e.target.value) })} />
       </label>
-      <p className="flex justify-between border-t border-line pt-2 text-lg font-semibold text-ink-900">
-        <span>Grand total</span>
-        <span>{formatINR(total)}</span>
-      </p>
+      <div className="border-t border-line pt-3">
+        <p className="text-ink-500">Total</p>
+        <p className="text-3xl font-semibold text-ink-900">{formatINR(total)}</p>
+        {children}
+      </div>
       {showCost && lines.length > 0 && (
-        <div className="space-y-1 border-t border-dashed border-line pt-2 text-ink-700">
-          <p className="flex justify-between">
-            <span>Supplier cost</span>
-            <span className="font-semibold">{formatINR(cost)}</span>
-          </p>
-          <p className="flex justify-between">
-            <span>
-              Total less cost
-              <span className="block text-xs text-ink-500">Includes any tax. Not shown to the customer.</span>
-            </span>
-            <span className="font-semibold">{missing > 0 ? "—" : formatINR(total - cost)}</span>
-          </p>
-          {missing > 0 && <p className="text-xs font-semibold text-amber-700">{missing === 1 ? "1 line has" : `${missing} lines have`} no cost yet</p>}
+        <div className="border-t border-line pt-3 text-ink-700">
+          <p className="text-xs font-semibold text-ink-900">Cost and margin</p>
+          {missing > 0 && <p className="mt-0.5 text-xs text-amber-700">{missing === 1 ? "1 line has" : `${missing} lines have`} no cost yet</p>}
+          <div className="mt-2 space-y-1">
+            <p className="flex justify-between">
+              <span>Supplier cost</span>
+              <span className="font-semibold">{formatINR(cost)}</span>
+            </p>
+            <p className="flex justify-between">
+              <span>Total less cost</span>
+              <span className="font-semibold">{missing > 0 ? "—" : formatINR(total - cost)}</span>
+            </p>
+            <p className="text-xs text-ink-500">Includes any tax. Not shown to the customer.</p>
+          </div>
         </div>
       )}
     </div>
-  </Card>
   );
 }

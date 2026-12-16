@@ -16,9 +16,9 @@ import {
   type HotelStay,
   type PaymentScheduleItem,
 } from "@mashkoor/shared";
-import { ChevronDown, Copy, ReceiptText, Download, ExternalLink, Eye, FileCheck2, Link2, Mail, MessageCircle, Plus, Save, Send, Trash2, Undo2 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { CalendarDays, ChevronDown, Copy, FileText, MapPin, MoreHorizontal, Wallet, ReceiptText, Download, ExternalLink, Eye, FileCheck2, Link2, Mail, MessageCircle, Plus, Save, Send, Trash2, Undo2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useBlocker, useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { ApiError } from "@/core/api/client";
 import { errorMessage } from "@/core/api/errors";
@@ -50,7 +50,7 @@ import {
 } from "../api";
 import { itineraryTone } from "./ItinerariesPage";
 import { explainFieldErrors } from "./lineErrors";
-import { PricingCard } from "./PricingCard";
+import { PricingCard, PricingTotals } from "./PricingCard";
 import { QuoteCurrencyCard } from "./QuoteCurrencyCard";
 import { confirmAction, showCopyValue } from "@/core/ui/ask";
 
@@ -111,7 +111,7 @@ const fromDetail = (d: ItineraryDetail): FormState => ({
   quoteNotes: d.quoteNotes ?? "",
   adjustment: d.adjustment,
   fullPaymentDueDate: d.fullPaymentDueDate ?? "",
-  flights: d.flights,
+  flights: d.flights.map((f) => ({ ...f, flightNumber: f.flightNumber ?? "", stops: f.stops ?? "", layover: f.layover ?? "" })),
   hotels: d.hotels,
   quoteCurrency: d.quoteCurrency,
   quoteFxRate: d.quoteFxRate,
@@ -179,16 +179,37 @@ export function ItineraryEditorPage() {
     children: Number(params.get("children") ?? 0) || 0,
   }));
   const [loadedId, setLoadedId] = useState<string | null>(null);
+  const [openSecs, setOpenSecs] = useState<Set<string>>(() => new Set(id ? [] : ["trip"]));
+  const toggleSec = (key: string) => setOpenSecs((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [badLines, setBadLines] = useState<Set<number>>(new Set());
 
+  /** The form as last loaded or saved. Anything different from it hasn't been saved yet. */
+  const [baseline, setBaseline] = useState(() => JSON.stringify(toPayload(form)));
   useEffect(() => {
     if (existing && loadedId !== existing.id) {
-      setForm(fromDetail(existing));
+      const loaded = fromDetail(existing);
+      setForm(loaded);
+      setBaseline(JSON.stringify(toPayload(loaded)));
       setLoadedId(existing.id);
     }
   }, [existing, loadedId]);
+  const dirty = (!id || loadedId === id) && JSON.stringify(toPayload(form)) !== baseline;
+  // Read by the leave warning, which has to see a finished save immediately, before React re-renders.
+  const unsaved = useRef(false);
+  unsaved.current = dirty;
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => unsaved.current && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (blocker.state !== "blocked") return;
+    void confirmAction("Your changes to this quotation haven't been saved. If you leave now they'll be lost.", { title: "Leave without saving?", confirmLabel: "Leave", danger: true }).then((leave) => (leave ? blocker.proceed() : blocker.reset()));
+  }, [blocker]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   if (id && isLoading) return <FullPageSpinner />;
 
@@ -205,11 +226,15 @@ export function ItineraryEditorPage() {
     try {
       if (id) {
         const saved = await update.mutateAsync({ id, input: toPayload(form) });
-        setForm((f) => ({ ...f, lines: f.lines.map((l, i) => ({ ...l, id: saved.lines[i]?.id ?? l.id, unitCost: saved.lines[i]?.unitCost })) }));
+        const withSaved = (f: FormState): FormState => ({ ...f, lines: f.lines.map((l, i) => ({ ...l, id: saved.lines[i]?.id ?? l.id, unitCost: saved.lines[i]?.unitCost })) });
+        setBaseline(JSON.stringify(toPayload(withSaved(form))));
+        setForm(withSaved);
         toast.success("Quotation saved");
       } else {
         const created = await create.mutateAsync(toPayload(form));
         toast.success("Quotation created");
+        unsaved.current = false;
+        setBaseline(JSON.stringify(toPayload(form)));
         navigate(`/admin/itineraries/${created.id}`, { replace: true });
       }
     } catch (e) {
@@ -227,7 +252,7 @@ export function ItineraryEditorPage() {
   const setDay = (i: number, changes: Partial<ItineraryDay>) => patch({ days: form.days.map((d, n) => (n === i ? { ...d, ...changes } : d)) });
 
   return (
-    <>
+    <div className="mx-auto max-w-6xl">
       <BackLink to={form.isTemplate ? "/admin/itineraries?view=templates" : "/admin/itineraries"}>Quotations</BackLink>
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold">{id ? existing?.title ?? "Quotation" : form.isTemplate ? "New template" : "New quotation"}</h1>
@@ -239,7 +264,6 @@ export function ItineraryEditorPage() {
         )}
       </div>
 
-      {existing && !existing.isTemplate && <ActionsBar itinerary={existing} onDeleted={() => navigate("/admin/itineraries", { replace: true })} />}
       {archived && existing && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-gold-50 px-4 py-3 text-sm text-gold-700">
           <span>This quotation is in the archive. Its share link is switched off and it can't be edited until you restore it.</span>
@@ -252,9 +276,9 @@ export function ItineraryEditorPage() {
       )}
       {locked && <p className="mb-4 rounded-lg bg-gold-50 px-4 py-3 text-sm text-gold-700">This plan has been accepted, so it's locked. Duplicate it to make a new version.</p>}
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <div className="space-y-4">
-          <Card className="space-y-4 p-5">
+      <div className="grid max-w-6xl items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0 space-y-4">
+          <div className="space-y-2">
             <FormError message={error} />
             {problems.length > 0 && (
               <ul className="list-disc space-y-0.5 rounded-lg bg-red-50 py-2 pr-3 pl-7 text-sm text-red-700">
@@ -263,6 +287,24 @@ export function ItineraryEditorPage() {
                 ))}
               </ul>
             )}
+          </div>
+          {existing?.isTemplate && ability.can("create", "Itinerary") && <UseTemplate id={existing.id} />}
+          <div className="space-y-4">
+          <Section
+            id="trip"
+            icon={MapPin}
+            title="Trip details"
+            facts={[
+              ["Customer", existing?.customer && existing.customer.id === form.customerId ? existing.customer.fullName : form.customerId ? "Selected" : ""],
+              ["Destination", form.destination],
+              ["Departure", form.travelFrom ? formatDate(form.travelFrom) : ""],
+              ["Travellers", `${form.adults} adult${form.adults === 1 ? "" : "s"}${form.children ? `, ${form.children} child${form.children === 1 ? "" : "ren"}` : ""}`],
+            ]}
+            open={openSecs.has("trip")}
+            onToggle={() => toggleSec("trip")}
+            summary={[form.title || "Untitled", form.destination, form.travelFrom && formatDate(form.travelFrom), `${form.adults} adult${form.adults === 1 ? "" : "s"}${form.children ? ` · ${form.children} child${form.children === 1 ? "" : "ren"}` : ""}`].filter(Boolean).join(" · ")}
+          >
+            <div className="space-y-4">
             <TextField label="Title" required disabled={!canEdit} value={form.title} onChange={(e) => patch({ title: e.target.value })} placeholder="e.g. 7 nights Umrah with Madinah stay" />
             <div className="grid gap-4 sm:grid-cols-2">
               <SelectField label="Product" disabled={!canEdit} value={form.productType} onChange={(e) => patch({ productType: e.target.value as ProductType })}>
@@ -317,9 +359,36 @@ export function ItineraryEditorPage() {
                 <input type="checkbox" checked={form.isTemplate} onChange={(e) => patch({ isTemplate: e.target.checked })} /> Save as a reusable template (no customer, can't be shared)
               </label>
             )}
-          </Card>
+            </div>
+          </Section>
 
-          <Card className="p-5">
+
+
+          <PricingCard
+            table
+            lines={form.lines}
+            adjustment={form.adjustment}
+            canEdit={canEdit}
+            showCost={ability.can("manage", "Booking")}
+            productType={form.productType}
+            currencies={currencies ?? []}
+            itineraryId={existing?.id}
+            flightImages={existing?.flightImages}
+            badLines={badLines}
+            onClearBad={() => setBadLines(new Set())}
+            onChange={(changes) => patch(changes)}
+          />
+
+          <Section
+            id="itinerary"
+            icon={CalendarDays}
+            title="Itinerary"
+            open={openSecs.has("itinerary")}
+            onToggle={() => toggleSec("itinerary")}
+            summary={`${form.days.length} day${form.days.length === 1 ? "" : "s"} · ${form.flights.length} flight${form.flights.length === 1 ? "" : "s"} · ${form.hotels.length} hotel${form.hotels.length === 1 ? "" : "s"}`}
+          >
+            <div className="divide-y divide-line [&>div]:py-5 [&>div:first-child]:pt-0 [&>div:last-child]:pb-0">
+          <div className="">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-base font-semibold">Day by day</h2>
               {canEdit && (
@@ -345,71 +414,15 @@ export function ItineraryEditorPage() {
                 </li>
               ))}
             </ol>
-          </Card>
-
-          <PricingCard
-            lines={form.lines}
-            adjustment={form.adjustment}
-            canEdit={canEdit}
-            showCost={ability.can("manage", "Booking")}
-            productType={form.productType}
-            currencies={currencies ?? []}
-            badLines={badLines}
-            onClearBad={() => setBadLines(new Set())}
-            onChange={(changes) => patch(changes)}
-          />
-
-          <QuoteCurrencyCard value={form} total={total} currencies={currencies ?? []} canEdit={canEdit} onChange={(changes) => patch(changes)} />
-
-          <Card className="grid gap-4 p-5 sm:grid-cols-2">
-            <h2 className="text-base font-semibold sm:col-span-2">Quotation details</h2>
-            <TextField label="Subject" hint="Defaults to the customer's name" disabled={!canEdit} value={form.subject} onChange={(e) => patch({ subject: e.target.value })} />
-            <TextField label="Full payment due date" type="date" disabled={!canEdit} value={form.fullPaymentDueDate} onChange={(e) => patch({ fullPaymentDueDate: e.target.value })} />
-            <TextareaField label="Description" rows={2} disabled={!canEdit} value={form.quoteDescription} onChange={(e) => patch({ quoteDescription: e.target.value })} />
-            <TextareaField label="Notes" rows={2} disabled={!canEdit} value={form.quoteNotes} onChange={(e) => patch({ quoteNotes: e.target.value })} />
-          </Card>
-
-          <Card className="p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-semibold">Payment schedule</h2>
-                <p className="text-xs text-ink-500">Optional. Leave empty to ask for full payment before departure.</p>
-              </div>
-              {canEdit && (
-                <Button size="sm" variant="secondary" onClick={() => patch({ paymentSchedule: [...form.paymentSchedule, { label: form.paymentSchedule.length === 0 ? "1st payment" : `${form.paymentSchedule.length + 1}${["th", "st", "nd", "rd"][form.paymentSchedule.length + 1] ?? "th"} payment`, dueDate: null, amount: 0 }] })}>
-                  <Plus className="h-4 w-4" aria-hidden /> Add instalment
-                </Button>
-              )}
-            </div>
-            <ul className="space-y-2">
-              {form.paymentSchedule.map((p, i) => (
-                <li key={i} className="grid grid-cols-[1fr_150px_120px_32px] items-center gap-2">
-                  <input aria-label="Instalment name" className={inputClass} disabled={!canEdit} value={p.label} onChange={(e) => patch({ paymentSchedule: form.paymentSchedule.map((x, n) => (n === i ? { ...x, label: e.target.value } : x)) })} />
-                  <DateInput aria-label="Due date" disabled={!canEdit} value={p.dueDate ?? ""} onChange={(e) => patch({ paymentSchedule: form.paymentSchedule.map((x, n) => (n === i ? { ...x, dueDate: e.target.value || null } : x)) })} />
-                  <input aria-label="Amount" type="number" min={0} className={inputClass} disabled={!canEdit} value={p.amount} onChange={(e) => patch({ paymentSchedule: form.paymentSchedule.map((x, n) => (n === i ? { ...x, amount: Number(e.target.value) } : x)) })} />
-                  {canEdit && (
-                    <button type="button" aria-label="Remove instalment" className="text-red-600" onClick={() => patch({ paymentSchedule: form.paymentSchedule.filter((_, n) => n !== i) })}>
-                      <Trash2 className="h-4 w-4" aria-hidden />
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
-            {form.paymentSchedule.length > 0 && (
-              <p className={`mt-3 border-t border-line pt-3 text-sm ${form.paymentSchedule.reduce((n, p) => n + p.amount, 0) === total ? "text-emerald-700" : "text-gold-700"}`}>
-                Scheduled {formatINR(form.paymentSchedule.reduce((n, p) => n + p.amount, 0))} of {formatINR(total)}
-              </p>
-            )}
-          </Card>
-
-          <Card className="p-5">
+          </div>
+          <div className="">
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold">Flights</h2>
-                <p className="text-xs text-ink-500">Printed as the trip table on the quotation. Optional.</p>
+                <p className="text-xs text-ink-500">Printed as the trip table on the quotation. Optional. To attach a photo of the flight details, use an Air ticket item above.</p>
               </div>
               {canEdit && (
-                <Button size="sm" variant="secondary" onClick={() => patch({ flights: [...form.flights, { tripType: form.flights.length ? "Return" : "Onward", departureCity: "", departureAt: "", arrivalCity: "", arrivalAt: "", airline: "", handCarry: "", checkInBaggage: "", zamzam: "" }] })}>
+                <Button size="sm" variant="secondary" onClick={() => patch({ flights: [...form.flights, { tripType: form.flights.length ? "Return" : "Onward", departureCity: "", departureAt: "", arrivalCity: "", arrivalAt: "", airline: "", flightNumber: "", stops: "", layover: "", handCarry: "", checkInBaggage: "", zamzam: "" }] })}>
                   <Plus className="h-4 w-4" aria-hidden /> Add flight
                 </Button>
               )}
@@ -425,12 +438,15 @@ export function ItineraryEditorPage() {
                       ["arrivalCity", "To"],
                       ["arrivalAt", "Arrives"],
                       ["airline", "Airline"],
+                      ["flightNumber", "Flight no."],
+                      ["stops", "Direct or via"],
+                      ["layover", "Layover time"],
                       ["handCarry", "Hand carry"],
                       ["checkInBaggage", "Check-in baggage"],
                       ["zamzam", "Zamzam allowance"],
                     ] as const
                   ).map(([field, label]) => (
-                    <input key={field} aria-label={label} placeholder={label} className={inputClass} disabled={!canEdit} value={f[field]} onChange={(e) => patch({ flights: form.flights.map((x, n) => (n === i ? { ...x, [field]: e.target.value } : x)) })} />
+                    <input key={field} aria-label={label} placeholder={label} className={inputClass} disabled={!canEdit} value={f[field] ?? ""} onChange={(e) => patch({ flights: form.flights.map((x, n) => (n === i ? { ...x, [field]: e.target.value } : x)) })} />
                   ))}
                   {canEdit && (
                     <button type="button" aria-label="Remove flight" className="flex items-center justify-center text-red-600" onClick={() => patch({ flights: form.flights.filter((_, n) => n !== i) })}>
@@ -440,9 +456,8 @@ export function ItineraryEditorPage() {
                 </li>
               ))}
             </ul>
-          </Card>
-
-          <Card className="p-5">
+          </div>
+          <div className="">
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold">Hotels</h2>
@@ -476,32 +491,122 @@ export function ItineraryEditorPage() {
                 </li>
               ))}
             </ul>
-          </Card>
+          </div>
+            </div>
+          </Section>
 
-          <Card className="grid gap-4 p-5 sm:grid-cols-2">
+          <Section
+            id="payment"
+            icon={Wallet}
+            title="Payment and price"
+            open={openSecs.has("payment")}
+            onToggle={() => toggleSec("payment")}
+            summary={[form.quoteCurrency === "INR" ? "Quoted in rupees" : `Quoted in ${form.quoteCurrency}`, form.paymentSchedule.length ? `${form.paymentSchedule.length} instalment${form.paymentSchedule.length === 1 ? "" : "s"}` : "Full payment before departure", form.fullPaymentDueDate && `due ${formatDate(form.fullPaymentDueDate)}`].filter(Boolean).join(" · ")}
+          >
+            <div className="divide-y divide-line [&>div]:py-5 [&>div:first-child]:pt-0 [&>div:last-child]:pb-0">
+              <div>
+                <QuoteCurrencyCard value={form} total={total} currencies={currencies ?? []} canEdit={canEdit} onChange={(changes) => patch(changes)} />
+              </div>
+              <div>
+                <h3 className="mb-3 text-sm font-semibold text-ink-900">Quotation details</h3>
+          <div className="grid gap-4  sm:grid-cols-2">
+            <TextField label="Subject" hint="Defaults to the customer's name" disabled={!canEdit} value={form.subject} onChange={(e) => patch({ subject: e.target.value })} />
+            <TextField label="Full payment due date" type="date" disabled={!canEdit} value={form.fullPaymentDueDate} onChange={(e) => patch({ fullPaymentDueDate: e.target.value })} />
+            <TextareaField label="Description" rows={2} disabled={!canEdit} value={form.quoteDescription} onChange={(e) => patch({ quoteDescription: e.target.value })} />
+            <TextareaField label="Notes" rows={2} disabled={!canEdit} value={form.quoteNotes} onChange={(e) => patch({ quoteNotes: e.target.value })} />
+          </div>
+              </div>
+              <div>
+                <h3 className="mb-3 text-sm font-semibold text-ink-900">Payment schedule</h3>
+          <div className="">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <p className="text-xs text-ink-500">Optional. Leave empty to ask for full payment before departure.</p>
+              </div>
+              {canEdit && (
+                <Button size="sm" variant="secondary" onClick={() => patch({ paymentSchedule: [...form.paymentSchedule, { label: form.paymentSchedule.length === 0 ? "1st payment" : `${form.paymentSchedule.length + 1}${["th", "st", "nd", "rd"][form.paymentSchedule.length + 1] ?? "th"} payment`, dueDate: null, amount: 0 }] })}>
+                  <Plus className="h-4 w-4" aria-hidden /> Add instalment
+                </Button>
+              )}
+            </div>
+            <ul className="space-y-2">
+              {form.paymentSchedule.map((p, i) => (
+                <li key={i} className="grid grid-cols-[1fr_150px_120px_32px] items-center gap-2">
+                  <input aria-label="Instalment name" className={inputClass} disabled={!canEdit} value={p.label} onChange={(e) => patch({ paymentSchedule: form.paymentSchedule.map((x, n) => (n === i ? { ...x, label: e.target.value } : x)) })} />
+                  <DateInput aria-label="Due date" disabled={!canEdit} value={p.dueDate ?? ""} onChange={(e) => patch({ paymentSchedule: form.paymentSchedule.map((x, n) => (n === i ? { ...x, dueDate: e.target.value || null } : x)) })} />
+                  <input aria-label="Amount" type="number" min={0} className={inputClass} disabled={!canEdit} value={p.amount} onChange={(e) => patch({ paymentSchedule: form.paymentSchedule.map((x, n) => (n === i ? { ...x, amount: Number(e.target.value) } : x)) })} />
+                  {canEdit && (
+                    <button type="button" aria-label="Remove instalment" className="text-red-600" onClick={() => patch({ paymentSchedule: form.paymentSchedule.filter((_, n) => n !== i) })}>
+                      <Trash2 className="h-4 w-4" aria-hidden />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {form.paymentSchedule.length > 0 && (
+              <p className={`mt-3 border-t border-line pt-3 text-sm ${form.paymentSchedule.reduce((n, p) => n + p.amount, 0) === total ? "text-emerald-700" : "text-gold-700"}`}>
+                Scheduled {formatINR(form.paymentSchedule.reduce((n, p) => n + p.amount, 0))} of {formatINR(total)}
+              </p>
+            )}
+          </div>
+              </div>
+            </div>
+          </Section>
+
+          <Section
+            id="terms"
+            icon={FileText}
+            title="Included and terms"
+            open={openSecs.has("terms")}
+            onToggle={() => toggleSec("terms")}
+            summary={[form.inclusions.trim() && "Included", form.exclusions.trim() && "Not included", form.terms.trim() && "Terms and conditions"].filter(Boolean).join(" · ") || "Not added yet"}
+          >
+          <div className="grid gap-4  sm:grid-cols-2">
             <TextareaField label="Included" hint="One per line" rows={5} disabled={!canEdit} value={form.inclusions} onChange={(e) => patch({ inclusions: e.target.value })} />
             <TextareaField label="Not included" hint="One per line" rows={5} disabled={!canEdit} value={form.exclusions} onChange={(e) => patch({ exclusions: e.target.value })} />
             <div className="sm:col-span-2">
               <TextareaField label="Terms & conditions" hint="Number each clause (1. Title) with the text on the next line" rows={8} disabled={!canEdit} value={form.terms} onChange={(e) => patch({ terms: e.target.value })} />
             </div>
-          </Card>
+          </div>
+          </Section>
+
+
+
+
+
+
+
+
+
+
+
+          </div>
         </div>
 
-        <aside className="space-y-4 lg:sticky lg:top-4 lg:self-start">
-          {canEdit && (
-            <Card className="p-5">
-              <Button className="w-full" onClick={() => void save()} loading={create.isPending || update.isPending} disabled={form.title.trim().length < 2}>
-                <Save className="h-4 w-4" aria-hidden /> {id ? "Save changes" : "Create quotation"}
-              </Button>
-              <p className="mt-2 text-center text-xs text-ink-500">Total {formatINR(total)}</p>
+        {(canEdit || (existing && !existing.isTemplate)) && (
+          <aside className="lg:sticky lg:top-20">
+            <Card className="space-y-4 p-5">
+              <PricingTotals lines={form.lines} adjustment={form.adjustment} canEdit={canEdit} showCost={ability.can("manage", "Booking")} onChange={(changes) => patch(changes)}>
+                {form.quoteCurrency !== "INR" && form.quoteFxRate ? (
+                  <p className="text-sm text-ink-500">{form.quoteCurrency} {(form.quoteAmount ?? Math.round((total / form.quoteFxRate) * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                ) : null}
+              </PricingTotals>
+              {canEdit && id && dirty && (
+                <p role="status" className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden /> Unsaved changes. The PDF and customer link show the last saved version.
+                </p>
+              )}
+              {canEdit && (
+                <Button className="w-full" onClick={() => void save()} loading={create.isPending || update.isPending} disabled={form.title.trim().length < 2}>
+                  <Save className="h-4 w-4" aria-hidden /> {id ? "Save changes" : "Create quotation"}
+                </Button>
+              )}
+              {existing && !existing.isTemplate && <ActionsBar itinerary={existing} onDeleted={() => { unsaved.current = false; navigate("/admin/itineraries", { replace: true }); }} />}
             </Card>
-          )}
-          {existing && !existing.isTemplate && <ShareActions itinerary={existing} />}
-          {existing && <Insights itinerary={existing} />}
-          {existing?.isTemplate && ability.can("create", "Itinerary") && <UseTemplate id={existing.id} />}
-        </aside>
+          </aside>
+        )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -710,7 +815,7 @@ function ShareActions({ itinerary }: { itinerary: ItineraryDetail }) {
   };
 
   return (
-    <Card className="space-y-3 p-5">
+    <div className="space-y-3">
       {hasLink && itinerary.shareUrl && (
         <div className="space-y-2">
           <p className="text-sm font-semibold text-ink-900">Customer link</p>
@@ -785,7 +890,7 @@ function ShareActions({ itinerary }: { itinerary: ItineraryDetail }) {
           <Send className="h-4 w-4" aria-hidden /> Open booking
         </Link>
       )}
-    </Card>
+    </div>
   );
 }
 
@@ -798,6 +903,8 @@ function ActionsBar({ itinerary, onDeleted }: { itinerary: ItineraryDetail; onDe
   const [days, setDays] = useState("1");
   const [breakup, setBreakup] = useState(itinerary.showBreakup);
   const [pdfMenu, setPdfMenu] = useState(false);
+  const [moreMenu, setMoreMenu] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const canUpdate = ability.can("update", "Itinerary");
 
   const run = async (action: () => Promise<unknown>, success?: string) => {
@@ -809,111 +916,168 @@ function ActionsBar({ itinerary, onDeleted }: { itinerary: ItineraryDetail; onDe
     }
   };
 
+  const shareLabel = itinerary.status === "DRAFT" ? "Share with customer" : itinerary.status === "SHARED" ? "Customer link" : "Booking";
+  const resend = canUpdate && itinerary.status === "SHARED" && Boolean(itinerary.declinedAt || itinerary.changesRequestedAt);
+  const validity = (
+    <select aria-label="Link valid for" value={days} onChange={(e) => setDays(e.target.value)} className={`${inputClass} w-auto`}>
+      {QUOTE_VALIDITY_DAYS.map((d) => (
+        <option key={d} value={d}>
+          Valid {quoteValidityLabel(d)}
+        </option>
+      ))}
+    </select>
+  );
+  const menuItem = "flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm hover:bg-plum-50";
+
   return (
-    <Card className="mb-4 flex flex-wrap items-center gap-2 p-3">
-      {!itinerary.isTemplate && (
-        <div className="relative">
-          <Button variant="secondary" size="sm" onClick={() => setPdfMenu(!pdfMenu)} aria-haspopup="menu" aria-expanded={pdfMenu}>
-            <Download className="h-4 w-4" aria-hidden /> Download PDF <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-          </Button>
-          {pdfMenu && (
-            <>
-              <button type="button" aria-label="Close menu" className="fixed inset-0 z-10 cursor-default" onClick={() => setPdfMenu(false)} />
-              <div role="menu" className="absolute left-0 z-20 mt-1 w-72 overflow-hidden rounded-lg border border-line bg-white shadow-lg">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="block w-full px-4 py-2.5 text-left hover:bg-plum-50"
-                  onClick={() => {
-                    setPdfMenu(false);
-                    void run(() => downloadQuotation(itinerary.id, `${itinerary.refNo}.pdf`, true));
-                  }}
-                >
-                  <span className="block text-sm font-semibold text-ink-900">With price breakup</span>
-                  <span className="block text-xs text-ink-500">Every item with its own price, discount and tax</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="block w-full border-t border-line px-4 py-2.5 text-left hover:bg-plum-50"
-                  onClick={() => {
-                    setPdfMenu(false);
-                    void run(() => downloadQuotation(itinerary.id, `${itinerary.refNo}-package-price.pdf`, false));
-                  }}
-                >
-                  <span className="block text-sm font-semibold text-ink-900">Without breakup</span>
-                  <span className="block text-xs text-ink-500">The items, and one package price for all of them</span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-      {!itinerary.isTemplate && itinerary.customer && ability.can("create", "Invoice") && (
-        <Button variant="secondary" size="sm" onClick={() => navigate(`/admin/invoices/new?quotationId=${itinerary.id}`)}>
-          <ReceiptText className="h-4 w-4" aria-hidden /> Create invoice
+    <div className="flex flex-col gap-2 [&>div>button]:w-full">
+      <div className="relative order-2">
+        <Button variant="secondary" size="sm" onClick={() => setPdfMenu(!pdfMenu)} aria-haspopup="menu" aria-expanded={pdfMenu}>
+          <Download className="h-4 w-4" aria-hidden /> Download PDF <ChevronDown className="h-3.5 w-3.5" aria-hidden />
         </Button>
-      )}
-      {canUpdate && itinerary.status === "DRAFT" && (
-        <>
-          <select aria-label="Link valid for" value={days} onChange={(e) => setDays(e.target.value)} className={`${inputClass} w-auto`}>
-            {QUOTE_VALIDITY_DAYS.map((d) => (
-              <option key={d} value={d}>
-                Valid {quoteValidityLabel(d)}
-              </option>
-            ))}
-          </select>
-          <label className="flex items-center gap-1.5 text-xs text-ink-700" title="Off: the customer sees the items and one package price">
-            <input type="checkbox" className="h-4 w-4 accent-plum-600" checked={breakup} onChange={(e) => setBreakup(e.target.checked)} /> Show price per item
-          </label>
-          <Button onClick={() => void run(() => share.mutateAsync({ id: itinerary.id, validForDays: Number(days), showBreakup: breakup }), "Shared — copy the link or email it")} loading={share.isPending}>
-            <Link2 className="h-4 w-4" aria-hidden /> Share with customer
-          </Button>
-        </>
-      )}
-      {canUpdate && itinerary.status === "SHARED" && (itinerary.declinedAt || itinerary.changesRequestedAt) && (
-        <>
-          <select aria-label="Link valid for" value={days} onChange={(e) => setDays(e.target.value)} className={`${inputClass} w-auto`}>
-            {QUOTE_VALIDITY_DAYS.map((d) => (
-              <option key={d} value={d}>
-                Valid {quoteValidityLabel(d)}
-              </option>
-            ))}
-          </select>
-          <Button onClick={() => void run(() => share.mutateAsync({ id: itinerary.id, validForDays: Number(days), showBreakup: itinerary.showBreakup }), "Shared again — the customer's link shows the updated plan")} loading={share.isPending}>
-            <Link2 className="h-4 w-4" aria-hidden /> Share the updated plan
-          </Button>
-        </>
-      )}
-      <span className="ml-auto flex gap-1">
-        {ability.can("create", "Itinerary") && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() =>
-              void run(async () => {
-                const copy = await duplicate.mutateAsync({ id: itinerary.id, customerId: itinerary.customer?.id ?? null, leadId: itinerary.lead?.id ?? null });
-                toast.success("Copy created");
-                navigate(`/admin/itineraries/${copy.id}`);
-              })
-            }
-          >
-            <Copy className="h-4 w-4" aria-hidden /> Duplicate
-          </Button>
+        {pdfMenu && (
+          <>
+            <button type="button" aria-label="Close menu" className="fixed inset-0 z-10 cursor-default" onClick={() => setPdfMenu(false)} />
+            <div role="menu" className="absolute left-0 z-20 mt-1 w-72 overflow-hidden rounded-lg border border-line bg-white shadow-lg">
+              <button
+                type="button"
+                role="menuitem"
+                className="block w-full px-4 py-2.5 text-left hover:bg-plum-50"
+                onClick={() => {
+                  setPdfMenu(false);
+                  void run(() => downloadQuotation(itinerary.id, `${itinerary.refNo}.pdf`, true));
+                }}
+              >
+                <span className="block text-sm font-semibold text-ink-900">With price breakup</span>
+                <span className="block text-xs text-ink-500">Every item with its own price, discount and tax</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="block w-full border-t border-line px-4 py-2.5 text-left hover:bg-plum-50"
+                onClick={() => {
+                  setPdfMenu(false);
+                  void run(() => downloadQuotation(itinerary.id, `${itinerary.refNo}-package-price.pdf`, false));
+                }}
+              >
+                <span className="block text-sm font-semibold text-ink-900">Without breakup</span>
+                <span className="block text-xs text-ink-500">The items, and one package price for all of them</span>
+              </button>
+            </div>
+          </>
         )}
-        {ability.can("delete", "Itinerary") && !itinerary.archivedAt && (
-          <Button
-            variant="ghost"
-            size="sm"
-            title="Delete — moves it to the archive"
-            onClick={async () => {
-              if (await confirmAction(`Delete ${itinerary.refNo}? It moves to the archive and its share link stops working. You can restore it any time.`, { confirmLabel: "Delete" })) void run(async () => { await remove.mutateAsync(itinerary.id); onDeleted(); }, "Moved to the archive");
-            }}
-          >
-            <Trash2 className="h-4 w-4 text-red-600" aria-hidden /> Delete
-          </Button>
+      </div>
+      <Button variant="secondary" size="sm" className="order-1" onClick={() => setShareOpen(true)}>
+        <Link2 className="h-4 w-4" aria-hidden /> {shareLabel}
+      </Button>
+      <div className="relative order-3">
+        <Button variant="ghost" size="sm" aria-label="More actions" aria-haspopup="menu" aria-expanded={moreMenu} onClick={() => setMoreMenu(!moreMenu)}>
+          <MoreHorizontal className="h-4 w-4" aria-hidden /> More
+        </Button>
+        {moreMenu && (
+          <>
+            <button type="button" aria-label="Close menu" className="fixed inset-0 z-10 cursor-default" onClick={() => setMoreMenu(false)} />
+            <div role="menu" className="absolute left-0 z-20 mt-1 w-56 overflow-hidden rounded-lg border border-line bg-white shadow-lg">
+              {itinerary.customer && ability.can("create", "Invoice") && (
+                <button type="button" role="menuitem" className={menuItem} onClick={() => navigate(`/admin/invoices/new?quotationId=${itinerary.id}`)}>
+                  <ReceiptText className="h-4 w-4" aria-hidden /> Create invoice
+                </button>
+              )}
+              {ability.can("create", "Itinerary") && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={menuItem}
+                  onClick={() => {
+                    setMoreMenu(false);
+                    void run(async () => {
+                      const copy = await duplicate.mutateAsync({ id: itinerary.id, customerId: itinerary.customer?.id ?? null, leadId: itinerary.lead?.id ?? null });
+                      toast.success("Copy created");
+                      navigate(`/admin/itineraries/${copy.id}`);
+                    });
+                  }}
+                >
+                  <Copy className="h-4 w-4" aria-hidden /> Duplicate
+                </button>
+              )}
+              {ability.can("delete", "Itinerary") && !itinerary.archivedAt && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  title="Moves it to the archive"
+                  className={`${menuItem} text-red-600`}
+                  onClick={async () => {
+                    setMoreMenu(false);
+                    if (await confirmAction(`Delete ${itinerary.refNo}? It moves to the archive and its share link stops working. You can restore it any time.`, { confirmLabel: "Delete" })) void run(async () => { await remove.mutateAsync(itinerary.id); onDeleted(); }, "Moved to the archive");
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden /> Delete
+                </button>
+              )}
+            </div>
+          </>
         )}
-      </span>
-    </Card>
+      </div>
+
+      <Dialog open={shareOpen} onClose={() => setShareOpen(false)} title={shareLabel} description={itinerary.refNo}>
+        <div className="space-y-5">
+          {canUpdate && itinerary.status === "DRAFT" && (
+            <div className="space-y-3">
+              {validity}
+              <label className="flex items-center gap-2 text-sm text-ink-700" title="Off: the customer sees the items and one package price">
+                <input type="checkbox" className="h-4 w-4 accent-plum-600" checked={breakup} onChange={(e) => setBreakup(e.target.checked)} /> Show price per item
+              </label>
+              <Button className="w-full" onClick={() => void run(() => share.mutateAsync({ id: itinerary.id, validForDays: Number(days), showBreakup: breakup }), "Shared — copy the link or email it")} loading={share.isPending}>
+                <Link2 className="h-4 w-4" aria-hidden /> Share with customer
+              </Button>
+            </div>
+          )}
+          {resend && (
+            <div className="space-y-3">
+              {validity}
+              <Button className="w-full" onClick={() => void run(() => share.mutateAsync({ id: itinerary.id, validForDays: Number(days), showBreakup: itinerary.showBreakup }), "Shared again — the customer's link shows the updated plan")} loading={share.isPending}>
+                <Link2 className="h-4 w-4" aria-hidden /> Share the updated plan
+              </Button>
+            </div>
+          )}
+          <ShareActions itinerary={itinerary} />
+          <Insights itinerary={itinerary} />
+        </div>
+      </Dialog>
+    </div>
+  );
+}
+
+/** A collapsible block of the form: a header with a one-line summary of what is inside, so a long quotation can be scanned and only the part being worked on is open. */
+function Section({ id, icon: Icon, title, summary, facts, open, onToggle, children }: { id: string; icon: typeof MapPin; title: string; summary: string; facts?: [string, string][]; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+  return (
+    <section id={`sec-${id}`} className={`overflow-hidden rounded-xl border bg-white ${open ? "border-plum-300" : "border-line"}`}>
+      <button type="button" aria-expanded={open} onClick={onToggle} className={`group/row flex w-full cursor-pointer items-center gap-4 px-5 py-4 text-left transition hover:bg-plum-50/60 ${open ? "border-b border-plum-100 bg-plum-50/60" : ""}`}>
+        <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition ${open ? "bg-plum-700 text-white" : "bg-plum-50 text-plum-700"}`}>
+          <Icon className="h-5 w-5" aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-lg leading-6 font-bold text-ink-900">{title}</span>
+          {!open &&
+            (facts ? (
+              <span className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {facts.map(([label, value]) => (
+                  <span key={label} className="min-w-0">
+                    <span className="block text-[11px] font-medium tracking-wide text-ink-500 uppercase">{label}</span>
+                    <span className="block truncate text-sm font-medium text-ink-700">{value || "—"}</span>
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <span className="mt-0.5 block truncate text-[13px] text-ink-500">{summary}</span>
+            ))}
+        </span>
+        <span className="inline-flex min-w-[5.25rem] shrink-0 items-center justify-center gap-1 rounded-lg border border-plum-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-plum-700 transition group-hover/row:border-plum-700 group-hover/row:bg-plum-700 group-hover/row:text-white">
+          {open ? "Close" : "Edit"}
+          <ChevronDown className={`h-3.5 w-3.5 transition ${open ? "rotate-180" : ""}`} aria-hidden />
+        </span>
+      </button>
+      {open && <div className="p-5">{children}</div>}
+    </section>
   );
 }

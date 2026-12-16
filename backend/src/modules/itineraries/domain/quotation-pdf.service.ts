@@ -4,6 +4,7 @@ import type { RequestUser } from "../../../core/auth/request-user";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { CompanyService } from "../../company/company.service";
 import { formatPdfDate, renderLineDocument, type LineDocument } from "./line-document-pdf";
+import { FlightImagesService } from "./flight-images.service";
 import { ItinerariesService } from "./itineraries.service";
 
 const dateTime = new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" });
@@ -19,6 +20,7 @@ export class QuotationPdfService {
     private readonly prisma: PrismaService,
     private readonly itineraries: ItinerariesService,
     private readonly company: CompanyService,
+    private readonly images: FlightImagesService,
   ) {}
 
   async render(actor: RequestUser, id: string, breakup = true): Promise<{ fileName: string; data: Buffer }> {
@@ -69,6 +71,7 @@ export class QuotationPdfService {
       packageLabel: "Package price",
       schedule,
       flights: it.flights,
+      flightImages: it.flightImages.length ? await this.images.buffersFor(it.id) : [],
       hotels: it.hotels,
       hotelDistanceLabel: /makkah|madinah|mecca|medina|umrah|hajj/i.test(`${it.destination ?? ""} ${it.title}`) ? "From Haram" : "Distance",
       days: it.days,
