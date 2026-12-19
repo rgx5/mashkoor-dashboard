@@ -11,13 +11,15 @@ import { EnquiriesService } from "./domain/enquiries.service";
 import { InboundEventsService } from "./domain/inbound-events.service";
 import { LeadIntakeService } from "./domain/lead-intake.service";
 import { LeadsService } from "./domain/leads.service";
+import { MetaLeadsService } from "./domain/meta-leads.service";
 import { PublicEnquiriesController } from "./public/public-enquiries.controller";
+import { PublicMetaWebhookController } from "./public/public-meta-webhook.controller";
 
 /** M02 · Leads & pipeline + website enquiry intake, B2B enquiries and B2C trip requests. */
 @Module({
   imports: [ActivitiesModule, CustomersModule, ItinerariesModule],
-  controllers: [AdminLeadsController, AdminEnquiriesController, AdminInboundEventsController, B2BLeadsController, B2CTripRequestsController, PublicEnquiriesController],
-  providers: [LeadsService, EnquiriesService, LeadIntakeService, InboundEventsService],
+  controllers: [AdminLeadsController, AdminEnquiriesController, AdminInboundEventsController, B2BLeadsController, B2CTripRequestsController, PublicEnquiriesController, PublicMetaWebhookController],
+  providers: [LeadsService, EnquiriesService, LeadIntakeService, InboundEventsService, MetaLeadsService],
   exports: [LeadsService, EnquiriesService, LeadIntakeService],
 })
 export class LeadsModule {}

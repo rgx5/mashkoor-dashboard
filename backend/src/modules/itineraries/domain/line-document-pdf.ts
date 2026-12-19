@@ -69,6 +69,8 @@ export interface LineDocument {
   flights?: FlightSegment[];
   /** Screenshots of flight details (PNG or JPEG), printed under the flights table. */
   flightImages?: Buffer[];
+  /** Destination or package photos of the trip as a whole. */
+  tripImages?: Buffer[];
   hotels?: HotelStay[];
   /** Heading of the hotel distance column: "From Haram" for Makkah and Madinah stays, otherwise just "Distance". */
   hotelDistanceLabel?: string;
@@ -413,6 +415,37 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
     table([{ label: "Payment", width: W * 0.45 }, { label: "Due date", width: W * 0.3 }, { label: "Amount", width: W * 0.25, align: "right" }], (foreign ? convertInstalments(d.schedule, d.total, foreign) : d.schedule).map((p) => [p.label, p.date, printed(p.amount)]));
   }
 
+  /** Each photo in a bordered box as wide as the page allows, never split across pages. */
+  const photos = (images: Buffer[]) => {
+    for (const image of images) {
+      try {
+        const { width, height } = imageSize(image);
+        const scale = Math.min((W - PAD * 2) / width, 340 / height, 1.5);
+        const w = width * scale;
+        const h = height * scale;
+        doc.y += 8;
+        ensure(h + PAD * 2);
+        const y0 = doc.y;
+        rect(M, y0, W, h + PAD * 2);
+        doc.image(image, M + (W - w) / 2, y0 + PAD, { width: w, height: h });
+        doc.y = y0 + h + PAD * 2;
+      } catch {
+        /* an image the PDF can't read is left out rather than failing the whole quotation */
+      }
+    }
+  };
+  if (d.tripImages?.length) {
+    // The heading moves to the next page with its first photo rather than being left behind.
+    try {
+      const { width, height } = imageSize(d.tripImages[0]!);
+      ensure(height * Math.min((W - PAD * 2) / width, 340 / height, 1.5) + PAD * 2 + 48);
+    } catch {
+      /* unreadable: photos() leaves it out */
+    }
+    section("Photos");
+    photos(d.tripImages);
+  }
+
   // ── Flights and hotels, when they were filled in ──────────────────────
   if (d.flights?.length || d.flightImages?.length) {
     section("Flights");
@@ -442,23 +475,8 @@ export async function renderLineDocument(profile: CompanyProfile, d: LineDocumen
         ]),
       );
     }
-    // Screenshots of the airline's own itinerary, each in a bordered box as wide as the page allows and never split across pages.
-    for (const image of d.flightImages ?? []) {
-      try {
-        const { width, height } = imageSize(image);
-        const scale = Math.min((W - PAD * 2) / width, 340 / height, 1.5);
-        const w = width * scale;
-        const h = height * scale;
-        if (d.flights?.length || doc.y > 0) doc.y += 8;
-        ensure(h + PAD * 2);
-        const y0 = doc.y;
-        rect(M, y0, W, h + PAD * 2);
-        doc.image(image, M + (W - w) / 2, y0 + PAD, { width: w, height: h });
-        doc.y = y0 + h + PAD * 2;
-      } catch {
-        /* an image the PDF can't read is left out rather than failing the whole quotation */
-      }
-    }
+    // Screenshots of the airline's own itinerary.
+    photos(d.flightImages ?? []);
   }
   if (d.hotels?.length) {
     section("Hotels");

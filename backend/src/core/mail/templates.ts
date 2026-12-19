@@ -133,6 +133,13 @@ export const emails = {
       facts: [["Refund ref.", p.receiptNo], ["Booking", p.bookingRef], ["Amount", inr(p.amount)]],
     }),
 
+  paymentFailedToStaff: (p: { customerName: string; customerPhone: string; bookingRef: string; amount: number; url: string }) =>
+    build("payment.failed", `Online payment failed: ${inr(p.amount)} on ${p.bookingRef}`, {
+      heading: "A customer's online payment did not go through",
+      paragraphs: [`${p.customerName} (${p.customerPhone}) tried to pay ${inr(p.amount)} for booking ${p.bookingRef} and the payment failed.`, "Their payment link still works, so they can try again. It may help to call them."],
+      cta: { label: "Open booking", url: p.url },
+    }),
+
   refundFailedToStaff: (p: { customerName: string; bookingRef: string; amount: number; receiptNo: string; reason: string; url: string }) =>
     build("payment.refund_failed", `Refund failed: ${inr(p.amount)} on ${p.bookingRef}`, {
       heading: "A refund did not go through",

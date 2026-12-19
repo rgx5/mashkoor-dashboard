@@ -51,6 +51,7 @@ const toDetail = (p: PartnerWithRefs, staff: boolean): PartnerDetail => ({
   rejectedReason: staff ? p.rejectedReason : null,
   creditLimit: p.wallet?.creditLimit ?? 0,
   balance: p.wallet?.balance ?? 0,
+  commissionPercent: p.commissionPercent,
   updatedAt: toIso(p.updatedAt)!,
 });
 
@@ -118,10 +119,12 @@ export class PartnersService {
   async update(actor: RequestUser, id: string, input: PartnerUpdateData): Promise<PartnerDetail> {
     await this.assertWritable(actor, id);
     const staff = this.isStaff(actor);
-    const { creditLimit, internalNotes, ...rest } = input;
+    const { creditLimit, internalNotes, commissionPercent, ...rest } = input;
+    // Only the company sets what an agency earns.
+    if (commissionPercent !== undefined && (!staff || !this.abilities.forUser(actor).can("manage", "Partner"))) throw AppError.forbidden();
     const before = await this.prisma.partner.findUniqueOrThrow({ where: { id } });
     // An agency edits its own profile, but not the company's private notes about it.
-    const after = await this.prisma.partner.update({ where: { id }, data: { ...rest, ...(staff && internalNotes !== undefined ? { internalNotes } : {}) }, include });
+    const after = await this.prisma.partner.update({ where: { id }, data: { ...rest, ...(commissionPercent !== undefined ? { commissionPercent } : {}), ...(staff && internalNotes !== undefined ? { internalNotes } : {}) }, include });
     if (creditLimit !== undefined) await this.wallet.setCreditLimit(actor, id, creditLimit);
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "partner.updated", entityType: "Partner", entityId: id, before, after });
     return this.get(actor, id);

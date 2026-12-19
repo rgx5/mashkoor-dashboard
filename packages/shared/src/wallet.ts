@@ -1,16 +1,17 @@
 import { z } from "zod";
 
-export const WALLET_ENTRY_TYPES = ["TOPUP", "DEBIT", "REFUND", "ADJUSTMENT_CREDIT", "ADJUSTMENT_DEBIT"] as const;
+export const WALLET_ENTRY_TYPES = ["TOPUP", "DEBIT", "REFUND", "ADJUSTMENT_CREDIT", "ADJUSTMENT_DEBIT", "COMMISSION"] as const;
 export type WalletEntryType = (typeof WALLET_ENTRY_TYPES)[number];
 export const WALLET_ENTRY_TYPE_LABELS: Record<WalletEntryType, string> = {
   TOPUP: "Top-up",
   DEBIT: "Debit",
   REFUND: "Refund",
+  COMMISSION: "Commission",
   ADJUSTMENT_CREDIT: "Adjustment (credit)",
   ADJUSTMENT_DEBIT: "Adjustment (debit)",
 };
 /** Entries that increase the balance; the rest decrease it. */
-export const WALLET_CREDIT_TYPES = new Set<WalletEntryType>(["TOPUP", "REFUND", "ADJUSTMENT_CREDIT"]);
+export const WALLET_CREDIT_TYPES = new Set<WalletEntryType>(["TOPUP", "REFUND", "ADJUSTMENT_CREDIT", "COMMISSION"]);
 
 const money = z.coerce.number().int().min(1);
 

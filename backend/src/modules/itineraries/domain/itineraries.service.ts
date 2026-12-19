@@ -610,7 +610,7 @@ export class ItinerariesService {
     return this.detail((await this.findByToken(token)).id);
   }
 
-  private async toPublic(i: Itinerary & { flightImages?: { id: string }[] }): Promise<PublicItinerary> {
+  private async toPublic(i: Itinerary & { flightImages?: { id: string; lineId: string | null }[] }): Promise<PublicItinerary> {
     const [customer, profile, manager] = await Promise.all([
       this.recipient(i),
       this.company.get(),
@@ -636,7 +636,8 @@ export class ItinerariesService {
       // In another currency this is whatever separates the printed lines from the quoted price, so the page adds up.
       adjustment: isForeignQuote(i) ? round2(quoteFinalAmount(i.totalPrice, i) - lines.reduce((sum, l) => sum + round2(l.quantity * l.unitPrice), 0)) : i.adjustment,
       flights: (i.flights as unknown as FlightSegment[]) ?? [],
-      flightImages: (i.flightImages ?? []).map((image) => ({ id: image.id })),
+      flightImages: (i.flightImages ?? []).filter((image) => image.lineId).map((image) => ({ id: image.id })),
+      tripImages: (i.flightImages ?? []).filter((image) => !image.lineId).map((image) => ({ id: image.id })),
       hotels: (i.hotels as unknown as HotelStay[]) ?? [],
       hotelDistanceLabel: /makkah|madinah|mecca|medina|umrah|hajj/i.test(`${i.destination ?? ""} ${i.title}`) ? "From Haram" : "Distance",
       paymentSchedule: convertInstalments(schedule, i.totalPrice, i),
@@ -711,7 +712,7 @@ export class ItinerariesService {
   }
 
   private async findByToken(token: string) {
-    const itinerary = await this.prisma.itinerary.findUnique({ where: { shareToken: token }, include: { flightImages: { orderBy: { createdAt: "asc" }, select: { id: true } } } });
+    const itinerary = await this.prisma.itinerary.findUnique({ where: { shareToken: token }, include: { flightImages: { orderBy: { createdAt: "asc" }, select: { id: true, lineId: true } } } });
     // An archived quotation is gone as far as the customer is concerned: its link stops working.
     if (!itinerary || itinerary.status === "DRAFT" || itinerary.archivedAt) throw AppError.notFound("Itinerary");
     return itinerary;

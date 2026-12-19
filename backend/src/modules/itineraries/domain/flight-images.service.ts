@@ -7,6 +7,9 @@ import { PrismaService } from "../../../core/prisma/prisma.service";
 import { StorageService } from "../../../core/storage/storage.service";
 import { ItinerariesService } from "./itineraries.service";
 
+/** Sent in place of an item id to attach a photo to the quotation itself. */
+const TRIP_PHOTO = "trip";
+
 /** PNG or JPEG only, judged by the file's first bytes (never by its name or declared type): those are what the PDF can print. */
 export function sniffScreenshot(buf: Buffer): "image/png" | "image/jpeg" | null {
   if (buf.length < 12) return null;
@@ -45,14 +48,19 @@ export class FlightImagesService {
     if (file.size > FLIGHT_IMAGE_MAX_BYTES) throw new AppError(HttpStatus.BAD_REQUEST, "VALIDATION", "That picture is over 5 MB. Crop it or save it smaller.");
     const mimeType = sniffScreenshot(file.buffer);
     if (!mimeType) throw new AppError(HttpStatus.BAD_REQUEST, "VALIDATION", "Upload a PNG or JPG photo.");
-    if ((await this.prisma.itineraryImage.count({ where: { itineraryId } })) >= FLIGHT_IMAGE_MAX_COUNT) throw AppError.conflict(`A quotation can carry up to ${FLIGHT_IMAGE_MAX_COUNT} flight photos. Remove one first.`);
-
-    const lines = (itinerary.lines as unknown as { id?: string; kind?: string }[]) ?? [];
-    const line = lineId ? lines.find((l) => l.id === lineId) : undefined;
-    if (!line || line.kind !== "FLIGHT") throw new AppError(HttpStatus.BAD_REQUEST, "VALIDATION", "Save the quotation, then attach the photo to an air ticket item.");
+    // A photo belongs either to one air ticket item (the airline's screenshot) or, as "trip", to the quotation itself (destination or package pictures).
+    let target: string | null = null;
+    if (lineId !== TRIP_PHOTO) {
+      const lines = (itinerary.lines as unknown as { id?: string; kind?: string }[]) ?? [];
+      const line = lineId ? lines.find((l) => l.id === lineId) : undefined;
+      if (!line || line.kind !== "FLIGHT") throw new AppError(HttpStatus.BAD_REQUEST, "VALIDATION", "Save the quotation, then attach the photo to an air ticket item.");
+      target = line.id!;
+    }
+    const sameKind = { itineraryId, lineId: target === null ? null : { not: null } };
+    if ((await this.prisma.itineraryImage.count({ where: sameKind })) >= FLIGHT_IMAGE_MAX_COUNT) throw AppError.conflict(`A quotation can carry up to ${FLIGHT_IMAGE_MAX_COUNT} ${target === null ? "trip" : "flight"} photos. Remove one first.`);
     const stored = await this.storage.save("quote-images", file.buffer);
     const image = await this.prisma.itineraryImage.create({
-      data: { itineraryId, storageKey: stored.key, sha256: stored.sha256, mimeType, size: stored.size, lineId: line.id!, createdById: actor.id },
+      data: { itineraryId, storageKey: stored.key, sha256: stored.sha256, mimeType, size: stored.size, lineId: target, createdById: actor.id },
       select: { id: true, caption: true, lineId: true },
     });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "itinerary.flight_image_added", entityType: "Itinerary", entityId: itineraryId, after: { imageId: image.id } });
@@ -89,8 +97,8 @@ export class FlightImagesService {
   }
 
   /** Every picture of a quotation, in order, for the PDF. A file that can't be read is skipped rather than failing the whole PDF. */
-  async buffersFor(itineraryId: string): Promise<Buffer[]> {
-    const images = await this.prisma.itineraryImage.findMany({ where: { itineraryId }, orderBy: { createdAt: "asc" } });
+  async buffersFor(itineraryId: string, kind: "flight" | "trip"): Promise<Buffer[]> {
+    const images = await this.prisma.itineraryImage.findMany({ where: { itineraryId, lineId: kind === "trip" ? null : { not: null } }, orderBy: { createdAt: "asc" } });
     const out: Buffer[] = [];
     for (const image of images) {
       try {

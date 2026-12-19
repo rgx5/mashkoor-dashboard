@@ -130,7 +130,7 @@ export function BookingDetailPage() {
                 { label: "Destination", value: booking.destination },
                 { label: "Travel dates", value: booking.travelFrom ? `${formatDate(booking.travelFrom)} → ${formatDate(booking.travelTo)}` : "—" },
                 { label: "Sell price", value: formatINR(booking.totalSell) },
-                ...(canSeeCost ? [{ label: "Cost price", value: formatINR(booking.totalCost) }, { label: "Margin", value: booking.totalCost == null ? "—" : uncosted > 0 ? `Cost missing on ${uncosted} item${uncosted === 1 ? "" : "s"}` : formatINR(booking.totalSell - booking.totalCost) }] : []),
+                ...(canSeeCost ? [{ label: "Cost price", value: formatINR(booking.totalCost) }, { label: "Margin", value: booking.totalCost == null ? "—" : uncosted > 0 ? `Cost missing on ${uncosted} item${uncosted === 1 ? "" : "s"}` : formatINR(booking.totalSell - booking.totalCost - (booking.commission ?? 0)) }, ...(booking.commission ? [{ label: "Agency commission", value: `${formatINR(booking.commission)} (taken off the margin)` }] : [])] : []),
                 { label: "Discount", value: booking.discount > 0 ? formatINR(booking.discount) : "—" },
               ]}
             />

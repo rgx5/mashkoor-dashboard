@@ -149,6 +149,7 @@ export function AdminDashboard() {
     { label: "Bookings awaiting approval", count: bookings.awaitingApproval, to: "/admin/bookings?status=PENDING_APPROVAL", icon: Luggage },
     { label: "Leads with no owner", count: leads.unassigned, to: "/admin/leads?owner=unassigned", icon: Target },
     { label: "Partner applications", count: partners?.pendingApplications ?? 0, to: "/admin/partners?status=PENDING", icon: Building },
+    { label: "Agencies with a low wallet balance", count: partners?.lowWallets ?? 0, to: "/admin/partners?status=APPROVED", icon: Building },
     { label: "Departing in 14 days, balance due", count: departuresSoon.length, to: "/admin/reports/ageing", icon: Clock },
     { label: "Confirmed trips leaving soon with no documents", count: documents?.tripsWithoutDocuments.length ?? 0, to: "/admin/bookings", icon: FileText, urgent: true },
     { label: "Travellers with passport problems", count: documents?.passportIssues.length ?? 0, to: "/admin/bookings", icon: ShieldAlert, urgent: true },

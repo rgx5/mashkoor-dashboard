@@ -14,7 +14,7 @@ import { BackLink, DetailList, Tabs } from "@/core/ui/misc";
 import { FullPageSpinner, Spinner } from "@/core/ui/Spinner";
 import { useAdjustWallet, useSetCreditLimit, useTopUpWallet, useWalletLedger, useWalletSummary } from "@/modules/wallet";
 import { PartnerUsersPanel } from "../PartnerUsersPanel";
-import { useApprovePartner, useInvitePartnerAdmin, usePartner, useReinstatePartner, useRejectPartner, useSuspendPartner } from "../api";
+import { useApprovePartner, useInvitePartnerAdmin, usePartner, useReinstatePartner, useRejectPartner, useSuspendPartner, useUpdatePartner } from "../api";
 
 type Tab = "profile" | "wallet" | "users";
 
@@ -111,6 +111,7 @@ export function PartnerDetailPage() {
               { label: "Applied", value: formatDate(partner.createdAt) },
             ]}
           />
+          <CommissionField key={partner.commissionPercent} partnerId={partner.id} value={partner.commissionPercent} />
           {partner.kycDocuments.length > 0 && (
             <div className="mt-4">
               <h3 className="mb-2 text-sm font-semibold text-ink-700">KYC documents</h3>
@@ -137,6 +138,32 @@ export function PartnerDetailPage() {
       <SuspendDialog partnerId={partner.id} open={suspending} onClose={() => setSuspending(false)} />
       <InviteAdminDialog partnerId={partner.id} open={inviting} onClose={() => setInviting(false)} />
     </>
+  );
+}
+
+function CommissionField({ partnerId, value }: { partnerId: string; value: number }) {
+  const update = useUpdatePartner();
+  const [percent, setPercent] = useState(String(value));
+  const next = Number(percent);
+  const valid = percent !== "" && next >= 0 && next <= 100;
+  return (
+    <form
+      className="mt-5 rounded-xl border border-line bg-surface/60 p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid && next !== value) void withToast(update.mutateAsync({ id: partnerId, input: { commissionPercent: next } }), "Commission saved");
+      }}
+    >
+      <h3 className="text-sm font-semibold text-ink-900">Commission</h3>
+      <p className="mt-0.5 text-xs text-ink-500">A share of the selling price on each of their bookings. The rate is locked in when a booking is confirmed and paid into their wallet when it is marked completed.</p>
+      <div className="mt-3 flex items-center gap-2">
+        <input aria-label="Commission percent" type="number" min={0} max={100} step="0.1" className={cn(inputClass, "w-28")} value={percent} onChange={(e) => setPercent(e.target.value)} />
+        <span className="text-sm text-ink-500">%</span>
+        <Button type="submit" size="sm" loading={update.isPending} disabled={!valid || next === value}>
+          Save
+        </Button>
+      </div>
+    </form>
   );
 }
 

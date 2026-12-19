@@ -13,6 +13,7 @@ export const pricingRuleInputSchema = z
   .object({
     name: z.string().trim().min(2, "Name this rule").max(160),
     scope: z.enum(PRICING_SCOPES),
+    partnerId: z.uuid().nullable().optional(),
     productType: z.enum(PRODUCT_TYPES).nullable().optional(),
     adjustmentType: z.enum(PRICING_ADJUSTMENT_TYPES),
     // A percent markup is fractional (e.g. 12.5%); FIXED_MARKUP/FIXED_PRICE are rupee amounts, whole like every other money field.
@@ -32,6 +33,7 @@ export const pricingRuleUpdateSchema = patchOf(
   z.object({
     name: z.string().trim().min(2).max(160),
     scope: z.enum(PRICING_SCOPES),
+    partnerId: z.uuid().nullable(),
     productType: z.enum(PRODUCT_TYPES).nullable(),
     adjustmentType: z.enum(PRICING_ADJUSTMENT_TYPES),
     value: z.coerce.number().min(0),
@@ -48,6 +50,9 @@ export interface PricingRule {
   id: string;
   name: string;
   scope: PricingScope;
+  /** Set on a rule that applies to one agency only. */
+  partnerId: string | null;
+  partnerName: string | null;
   productType: ProductType | null;
   adjustmentType: PricingAdjustmentType;
   value: number;

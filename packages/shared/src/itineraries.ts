@@ -479,6 +479,7 @@ export interface PublicItinerary {
   flights: FlightSegment[];
   /** Ids of the flight screenshots; each is fetched at `/api/v1/public/itineraries/:token/images/:id`. */
   flightImages: { id: string }[];
+  tripImages: { id: string }[];
   hotels: HotelStay[];
   /** "From Haram" for Makkah and Madinah stays, otherwise "Distance". */
   hotelDistanceLabel: string;

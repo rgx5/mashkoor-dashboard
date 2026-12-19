@@ -152,6 +152,8 @@ export interface BookingRow {
   travelTo: string | null;
   totalCost: number | null;
   totalSell: number;
+  /** What the agency earns on this booking. Null for people who don't see cost. */
+  commission: number | null;
   discount: number;
   currency: string;
   source: LeadSource;

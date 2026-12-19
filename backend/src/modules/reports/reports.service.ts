@@ -109,8 +109,8 @@ export class ReportsService {
     const where = sqlAnd([scopeSql(accessibleBy(ability).Booking, "b", BOOKING_SCOPE), Prisma.sql`b."createdAt" >= ${sqlMoment(range.gte)}`, Prisma.sql`b."createdAt" <= ${sqlMoment(range.lte)}`, NOT_SOLD]);
     const sold = Prisma.sql`FROM (${bookingMoneySql(where, { customer: false })}) v`;
     const [sums, days, found] = await this.snapshot(
-      this.prisma.$queryRaw<Record<"count" | "sell" | "cost" | "collected" | "due", bigint | null>[]>(
-        Prisma.sql`SELECT COUNT(*) AS count, SUM(v.sell) AS sell, SUM(v.cost) AS cost, SUM(v.collected) AS collected, SUM(GREATEST(0, v.sell - v.collected)) AS due ${sold}`,
+      this.prisma.$queryRaw<Record<"count" | "sell" | "cost" | "commission" | "collected" | "due", bigint | null>[]>(
+        Prisma.sql`SELECT COUNT(*) AS count, SUM(v.sell) AS sell, SUM(v.cost) AS cost, SUM(v.commission) AS commission, SUM(v.collected) AS collected, SUM(GREATEST(0, v.sell - v.collected)) AS due ${sold}`,
       ),
       this.prisma.$queryRaw<{ day: Date; value: bigint }[]>(Prisma.sql`SELECT ${sqlIstDay(Prisma.sql`v."createdAt"`)} AS day, SUM(v.sell) AS value ${sold} GROUP BY 1 ORDER BY 1`),
       this.prisma.$queryRaw<BookingMoney[]>(Prisma.sql`SELECT v.* FROM (${bookingMoneySql(where, { lookup: "each" })}) v ORDER BY v."createdAt" DESC, v.id ${limit(page)}`),
@@ -134,7 +134,7 @@ export class ReportsService {
       };
       if (showCost) {
         row.cost = b.cost;
-        row.margin = b.sell - b.cost;
+        row.margin = b.sell - b.cost - b.commission;
       }
       row.collected = collected;
       row.due = Math.max(0, b.sell - collected);
@@ -148,7 +148,7 @@ export class ReportsService {
       summary: [
         { label: "Bookings", value: count, kind: "number" },
         { label: "Sales value", value: toNumber(sum?.sell), kind: "money" },
-        ...(showCost ? [{ label: "Margin", value: toNumber(sum?.sell) - toNumber(sum?.cost), kind: "money" as const }] : []),
+        ...(showCost ? [{ label: "Margin", value: toNumber(sum?.sell) - toNumber(sum?.cost) - toNumber(sum?.commission), kind: "money" as const }] : []),
         { label: "Collected", value: toNumber(sum?.collected), kind: "money" },
         { label: "Outstanding", value: toNumber(sum?.due), kind: "money" },
       ],

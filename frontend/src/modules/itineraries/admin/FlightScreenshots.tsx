@@ -21,7 +21,7 @@ function Thumbnail({ itineraryId, image, canEdit }: { itineraryId: string; image
     <li className="relative overflow-hidden rounded-lg border border-line bg-surface">
       {url ? (
         <a href={url} target="_blank" rel="noreferrer" aria-label="Open the photo full size">
-          <img src={url} alt="Flight details photo" className="max-h-72 w-full object-contain" />
+          <img src={url} alt="Attached photo" className="max-h-72 w-full object-contain" />
         </a>
       ) : (
         <div className="h-32 animate-pulse" />
@@ -58,7 +58,7 @@ export function FlightScreenshots({ itineraryId, lineId, images, canEdit }: { it
   const [busy, setBusy] = useState(false);
 
   // The photo is stored against the item's id, which an item only gets once the quotation is saved.
-  if (!itineraryId || !lineId) return canEdit ? <p className="rounded-lg bg-surface px-3 py-2 text-xs text-ink-500">Save the quotation to upload a photo of the flight details for this item.</p> : null;
+  if (!itineraryId || !lineId) return canEdit ? <p className="rounded-lg bg-surface px-3 py-2 text-xs text-ink-500">Save the quotation to upload {lineId === "trip" ? "photos of the trip" : "a photo of the flight details for this item"}.</p> : null;
 
   const send = async (file: File) => {
     if (!/^image\/(png|jpe?g)$/.test(file.type)) return toast.error("Use a PNG or JPG photo.");

@@ -24,6 +24,7 @@ import { Badge, Card, EmptyState, PageHeader } from "@/core/ui/layout";
 import { Spinner } from "@/core/ui/Spinner";
 import { useCreatePricingRule, useDeletePricingRule, usePriceQuote, usePricingRules, useUpdatePricingRule } from "../api";
 import { confirmAction } from "@/core/ui/ask";
+import { usePartners } from "@/modules/partners/api";
 
 type FormIn = z.input<typeof pricingRuleInputSchema>;
 type FormOut = z.output<typeof pricingRuleInputSchema>;
@@ -60,6 +61,7 @@ export function PricingRulesPage() {
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{rule.name}</span>
                     <Badge tone={rule.scope === "B2B" ? "plum" : "neutral"}>{rule.scope}</Badge>
+                    {rule.partnerName && <Badge tone="amber">Only {rule.partnerName}</Badge>}
                     {!rule.active && <Badge tone="red">Inactive</Badge>}
                   </div>
                   <p className="mt-1 text-sm text-ink-500">
@@ -168,6 +170,8 @@ function RuleForm({ rule, onDone }: { rule?: PricingRule; onDone: () => void }) 
     defaultValues: rule ?? { scope: "B2C", adjustmentType: "PERCENT_MARKUP", value: 15, priority: 0, active: true },
   });
   const isPercent = watch("adjustmentType") === "PERCENT_MARKUP";
+  const isB2B = watch("scope") === "B2B";
+  const { data: partners } = usePartners({ status: "APPROVED", pageSize: 100 });
 
   const onSubmit = handleSubmit(async (values) => {
     setFormError(null);
@@ -185,6 +189,18 @@ function RuleForm({ rule, onDone }: { rule?: PricingRule; onDone: () => void }) 
     <form onSubmit={onSubmit} className="space-y-4" noValidate>
       <FormError message={formError} />
       <TextField label="Rule name" required autoFocus error={formState.errors.name?.message} {...register("name")} />
+      {isB2B && partners && (
+        <Field label="Agency" hint="An agency with its own rule gets that instead of the general B2B rules.">
+          <select aria-label="Agency" className={inputClass} {...register("partnerId", { setValueAs: (v) => v || null })}>
+            <option value="">All agencies</option>
+            {partners.data.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.companyName}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <SelectField label="Scope" {...register("scope")}>
           {PRICING_SCOPES.map((s) => (

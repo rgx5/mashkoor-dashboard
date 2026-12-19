@@ -10,10 +10,14 @@ import { AppError } from "../../../core/http/app-error";
 import { PrismaService } from "../../../core/prisma/prisma.service";
 import { AbilityFactory } from "../../../core/rbac/ability.factory";
 
-const toDto = (r: PricingRule): PricingRuleDto => ({
+const include = { partner: { select: { companyName: true } } } as const;
+
+const toDto = (r: PricingRule & { partner: { companyName: string } | null }): PricingRuleDto => ({
   id: r.id,
   name: r.name,
   scope: r.scope,
+  partnerId: r.partnerId,
+  partnerName: r.partner?.companyName ?? null,
   productType: r.productType,
   adjustmentType: r.adjustmentType,
   value: r.value,
@@ -36,14 +40,15 @@ export class PricingService {
   async list(actor: RequestUser): Promise<PricingRuleDto[]> {
     const ability = this.abilities.forUser(actor);
     const where: Prisma.PricingRuleWhereInput = accessibleBy(ability).PricingRule;
-    const rows = await this.prisma.pricingRule.findMany({ where, orderBy: [{ scope: "asc" }, { priority: "asc" }] });
+    const rows = await this.prisma.pricingRule.findMany({ where, include, orderBy: [{ scope: "asc" }, { priority: "asc" }] });
     return rows.map(toDto);
   }
 
   async create(actor: RequestUser, input: PricingRuleData): Promise<PricingRuleDto> {
     if (!this.abilities.forUser(actor).can("create", "PricingRule")) throw AppError.forbidden();
     const created = await this.prisma.pricingRule.create({
-      data: { ...input, validFrom: input.validFrom ? new Date(input.validFrom) : null, validTo: input.validTo ? new Date(input.validTo) : null, createdById: actor.id },
+      data: { ...input, partnerId: input.scope === "B2B" ? (input.partnerId ?? null) : null, validFrom: input.validFrom ? new Date(input.validFrom) : null, validTo: input.validTo ? new Date(input.validTo) : null, createdById: actor.id },
+      include,
     });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "pricingRule.created", entityType: "PricingRule", entityId: created.id, after: created });
     return toDto(created);
@@ -53,7 +58,8 @@ export class PricingService {
     const before = await this.findAccessible(actor, id, "update");
     const after = await this.prisma.pricingRule.update({
       where: { id },
-      data: { ...input, validFrom: input.validFrom === undefined ? undefined : input.validFrom ? new Date(input.validFrom) : null, validTo: input.validTo === undefined ? undefined : input.validTo ? new Date(input.validTo) : null },
+      include,
+      data: { ...input, partnerId: (input.scope ?? before.scope) === "B2B" ? input.partnerId : null, validFrom: input.validFrom === undefined ? undefined : input.validFrom ? new Date(input.validFrom) : null, validTo: input.validTo === undefined ? undefined : input.validTo ? new Date(input.validTo) : null },
     });
     await this.audit.record({ actorId: actor.id, portal: actor.portal, action: "pricingRule.updated", entityType: "PricingRule", entityId: id, before, after });
     return toDto(after);
@@ -84,8 +90,10 @@ export class PricingService {
   }
 
   /** Used internally by BookingsService when a booking item is created without an explicit sell price. */
-  async suggestSellPrice(scope: "B2C" | "B2B", productType: PriceQuoteInput["productType"], costPrice: number): Promise<number> {
-    const rule = await this.bestRule(scope, productType, new Date());
+  async suggestSellPrice(scope: "B2C" | "B2B", productType: PriceQuoteInput["productType"], costPrice: number, partnerId: string | null = null): Promise<number> {
+    const now = new Date();
+    // An agency with its own rule gets that; everyone else gets the general one.
+    const rule = (scope === "B2B" && partnerId ? await this.bestRule(scope, productType, now, partnerId) : null) ?? (await this.bestRule(scope, productType, now));
     return rule ? this.apply(costPrice, rule) : costPrice;
   }
 
@@ -100,10 +108,11 @@ export class PricingService {
     }
   }
 
-  private async bestRule(scope: string, productType: string, date: Date) {
+  private async bestRule(scope: string, productType: string, date: Date, partnerId: string | null = null) {
     const rules = await this.prisma.pricingRule.findMany({
       where: {
         scope: scope as never,
+        partnerId,
         active: true,
         OR: [{ productType: productType as never }, { productType: null }],
         AND: [{ OR: [{ validFrom: null }, { validFrom: { lte: date } }] }, { OR: [{ validTo: null }, { validTo: { gte: date } }] }],

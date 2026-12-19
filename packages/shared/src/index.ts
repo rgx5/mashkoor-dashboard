@@ -40,3 +40,4 @@ export * from "./setup";
 export * from "./suppliers";
 export * from "./visas";
 export * from "./traveller-docs";
+export * from "./wallet-limits";

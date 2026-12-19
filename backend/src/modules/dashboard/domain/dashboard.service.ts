@@ -1,4 +1,4 @@
-import { istYmd, addDaysYmd, calendarDate, istEndOfDay, istStartOfDay, monthStartYmd, previousMonthStartYmd, sameTimeLastMonth } from "@mashkoor/shared";
+import { LOW_WALLET_THRESHOLD, istYmd, addDaysYmd, calendarDate, istEndOfDay, istStartOfDay, monthStartYmd, previousMonthStartYmd, sameTimeLastMonth } from "@mashkoor/shared";
 import { Injectable } from "@nestjs/common";
 import { accessibleBy } from "@casl/prisma";
 import { Prisma } from "@prisma/client";
@@ -56,9 +56,9 @@ export class DashboardService {
       bookingScope
         ? this.prisma.booking.aggregate({
             where: { AND: [bookingScope, { status: { in: ["CONFIRMED", "COMPLETED"] }, createdAt: { gte: startOfMonth } }] },
-            _sum: { totalSell: true, totalCost: true },
+            _sum: { totalSell: true, totalCost: true, commission: true },
           })
-        : Promise.resolve({ _sum: { totalSell: 0, totalCost: 0 } }),
+        : Promise.resolve({ _sum: { totalSell: 0, totalCost: 0, commission: 0 } }),
       this.prisma.task.count({ where: { assigneeId: actor.id, status: "OPEN", dueAt: { gte: startOfDay, lte: endOfDay } } }),
       this.prisma.task.count({ where: { assigneeId: actor.id, status: "OPEN", dueAt: { lt: startOfDay } } }),
       canCollect ? this.prisma.payment.count({ where: { status: "PENDING" } }) : Promise.resolve(0),
@@ -101,11 +101,11 @@ export class DashboardService {
         byStatus,
         awaitingApproval: byStatus.PENDING_APPROVAL ?? 0,
         revenueThisMonth: canManageBookings ? (revenue._sum.totalSell ?? 0) : null,
-        marginThisMonth: canManageBookings ? (revenue._sum.totalSell ?? 0) - (revenue._sum.totalCost ?? 0) : null,
+        marginThisMonth: canManageBookings ? (revenue._sum.totalSell ?? 0) - (revenue._sum.totalCost ?? 0) - (revenue._sum.commission ?? 0) : null,
       },
       tasks: { dueToday: tasksToday, overdue: tasksOverdue },
       payments: canCollect ? { pendingVerification: pendingPayments } : null,
-      partners: canManagePartners ? { pendingApplications: pendingPartners } : null,
+      partners: canManagePartners ? { pendingApplications: pendingPartners, lowWallets: await this.lowWalletCount() } : null,
       receivables,
       overdueInvoices: overdueInvoices ? { count: overdueInvoices.count, amount: overdueInvoices.amount } : null,
       departuresSoon,
@@ -120,6 +120,11 @@ export class DashboardService {
   }
 
   /** What customers owe, what they have paid ahead, and what came in this month, within the caller's own bookings. */
+  private async lowWalletCount() {
+    const wallets = await this.prisma.walletAccount.findMany({ where: { partner: { status: "APPROVED" } }, select: { balance: true, creditLimit: true } });
+    return wallets.filter((w) => w.balance + w.creditLimit < LOW_WALLET_THRESHOLD).length;
+  }
+
   private async receivables(scope: Prisma.Sql | null, startOfMonth: Date): Promise<NonNullable<AdminDashboardSummary["receivables"]>> {
     if (!scope) return { pendingFromCustomers: { amount: 0, bookings: 0 }, advanceFromCustomers: 0, collectedThisMonth: 0 };
     const where = sqlAnd([scope, sqlStatusIn(MONEY_STATUSES)]);

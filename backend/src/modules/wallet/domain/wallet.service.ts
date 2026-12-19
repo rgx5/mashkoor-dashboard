@@ -121,6 +121,13 @@ export class WalletService {
     await tx.walletLedgerEntry.create({ data: { walletAccountId: account.id, type: "REFUND", amount, balanceAfter: updated.balance, ...ref } });
   }
 
+  /** Pays an agency its commission on a completed booking. */
+  async creditCommission(tx: Prisma.TransactionClient, partnerId: string, amount: number, ref: { referenceType: string; referenceId: string; note?: string }) {
+    const account = await this.ensureAccount(partnerId, tx);
+    const updated = await tx.walletAccount.update({ where: { id: account.id }, data: { balance: { increment: amount } } });
+    await tx.walletLedgerEntry.create({ data: { walletAccountId: account.id, type: "COMMISSION", amount, balanceAfter: updated.balance, ...ref } });
+  }
+
   /** True when the partner could afford this amount right now (checked before creating a B2B booking). */
   async canAfford(partnerId: string, amount: number): Promise<boolean> {
     const account = await this.ensureAccount(partnerId);

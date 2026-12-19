@@ -1,3 +1,5 @@
+import type { RequestUser } from "../../../core/auth/request-user";
+import { CurrentUser } from "../../../core/auth/decorators";
 import { Get, Query } from "@nestjs/common";
 import { z } from "zod";
 import { PRODUCT_TYPES } from "@mashkoor/shared";
@@ -27,12 +29,12 @@ export class B2BInventoryController {
   ) {}
 
   @Get("search")
-  async search(@Query(new ZodPipe(b2bSearchQuery)) query: z.output<typeof b2bSearchQuery>) {
+  async search(@CurrentUser() actor: RequestUser, @Query(new ZodPipe(b2bSearchQuery)) query: z.output<typeof b2bSearchQuery>) {
     if (query.kind === "FLIGHT") {
       const flights = await this.availability.searchFlights(query);
       return Promise.all(
         // Partners see availability and their own price only — no cost, no internal notes, no seat counts.
-        flights.map(async ({ costPrice, notes: _notes, totalSeats: _total, bookedSeats: _booked, ...flight }) => ({ ...flight, price: await this.pricing.suggestSellPrice("B2B", query.productType, costPrice ?? 0) })),
+        flights.map(async ({ costPrice, notes: _notes, totalSeats: _total, bookedSeats: _booked, ...flight }) => ({ ...flight, price: await this.pricing.suggestSellPrice("B2B", query.productType, costPrice ?? 0, actor.partnerId) })),
       );
     }
     const rooms = await this.availability.searchRooms(query);
@@ -41,7 +43,7 @@ export class B2BInventoryController {
         hotel: room.hotel,
         roomType: room.roomType,
         stay: { id: room.ratePeriod.id, startDate: room.ratePeriod.startDate, endDate: room.ratePeriod.endDate, available: room.ratePeriod.available },
-        price: await this.pricing.suggestSellPrice("B2B", query.productType, room.ratePeriod.costPrice ?? 0),
+        price: await this.pricing.suggestSellPrice("B2B", query.productType, room.ratePeriod.costPrice ?? 0, actor.partnerId),
       })),
     );
   }

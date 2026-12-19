@@ -379,9 +379,9 @@ export class FinanceService {
     const pageOf = Prisma.sql`FROM (${bookingMoneySql(where, { supplier: true, lookup: "each" })}) m WHERE ${show}`;
     const [sums, page] = await this.prisma.$transaction(
       [
-        this.prisma.$queryRaw<Record<"count" | "sell" | "collected" | "receivable" | "cost" | "supplierPaid" | "supplierDue", bigint | null>[]>(Prisma.sql`
+        this.prisma.$queryRaw<Record<"count" | "sell" | "collected" | "receivable" | "cost" | "commission" | "supplierPaid" | "supplierDue", bigint | null>[]>(Prisma.sql`
           SELECT COUNT(*) AS count, SUM(m.sell) AS sell, SUM(m.collected) AS collected, SUM(GREATEST(0, m.sell - m.collected)) AS receivable,
-            SUM(m.cost) AS cost, SUM(m.supplier_paid) AS "supplierPaid", SUM(GREATEST(0, m.cost - m.supplier_paid)) AS "supplierDue" ${matching}`),
+            SUM(m.cost) AS cost, SUM(m.commission) AS commission, SUM(m.supplier_paid) AS "supplierPaid", SUM(GREATEST(0, m.cost - m.supplier_paid)) AS "supplierDue" ${matching}`),
         this.prisma.$queryRaw<(BookingMoney & { supplier_paid: bigint; missing_cost: boolean })[]>(
           Prisma.sql`SELECT m.* ${pageOf} ORDER BY m."createdAt" DESC, m.id LIMIT ${query.pageSize} OFFSET ${(query.page - 1) * query.pageSize}`,
         ),
@@ -414,11 +414,11 @@ export class FinanceService {
           supplierPaid,
           supplierDue: Math.max(0, b.cost - supplierPaid),
           cashMargin: collected - supplierPaid,
-          expectedMargin: b.sell - b.cost,
+          expectedMargin: b.sell - b.cost - b.commission,
           missingCost: b.missing_cost,
         };
       }),
-      totals: { ...totals, cashMargin: totals.collected - totals.supplierPaid, expectedMargin: totals.sell - totals.cost },
+      totals: { ...totals, cashMargin: totals.collected - totals.supplierPaid, expectedMargin: totals.sell - totals.cost - toNumber(sum?.commission) },
       meta: { page: query.page, pageSize: query.pageSize, total: toNumber(sum?.count) },
     };
   }

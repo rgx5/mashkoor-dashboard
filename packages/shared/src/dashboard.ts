@@ -20,7 +20,7 @@ export interface AdminDashboardSummary {
   };
   tasks: { dueToday: number; overdue: number };
   payments: { pendingVerification: number } | null;
-  partners: { pendingApplications: number } | null;
+  partners: { pendingApplications: number; lowWallets: number } | null;
   /** Customer money position. Null unless the caller can manage bookings. */
   receivables: { pendingFromCustomers: { amount: number; bookings: number }; advanceFromCustomers: number; collectedThisMonth: number } | null;
   /** Invoices past their due date with money still owing. Null unless the caller can read invoices. */

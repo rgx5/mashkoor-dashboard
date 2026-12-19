@@ -368,7 +368,9 @@ export class PaymentLinksService {
     }
     if (event.type === "payment.failed") {
       await finish("PROCESSED");
-      return { status: "processed" }; // the link stays active so the customer can try again
+      // The link stays active so the customer can try again, but someone should know. A failure that arrives after the money did is old news.
+      if (link.status !== "PAID") await this.alertFailedPayment(link);
+      return { status: "processed" };
     }
     if (event.amount !== link.amount) {
       await finish("FAILED", `Amount mismatch: gateway ${event.amount}, link ${link.amount}`);
@@ -422,6 +424,20 @@ export class PaymentLinksService {
     }
     return { status: "processed" };
   }
+  private async alertFailedPayment(link: { amount: number; bookingId: string; booking: { refNo: string; customerId: string; customer: { fullName: string; phone: string } } }) {
+    try {
+      const { booking } = link;
+      await this.prisma.activity.create({
+        data: { entityType: "CUSTOMER", entityId: booking.customerId, customerId: booking.customerId, type: "SYSTEM", body: `Online payment of ₹${link.amount.toLocaleString("en-IN")} for ${booking.refNo} failed` },
+      });
+      await this.mail.sendToStaff(["OPS_MANAGER", "SUPER_ADMIN", "ACCOUNTS"], () =>
+        emails.paymentFailedToStaff({ customerName: booking.customer.fullName, customerPhone: booking.customer.phone, bookingRef: booking.refNo, amount: link.amount, url: `${this.config.get("APP_URL")}/admin/bookings/${link.bookingId}` }),
+      );
+    } catch (error) {
+      this.logger.error(`A payment failed and so did the alert for it: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
   private async findByToken(token: string): Promise<PaymentLink> {
     const link = await this.prisma.paymentLink.findUnique({ where: { token } });
     if (!link) throw AppError.notFound("Payment link");

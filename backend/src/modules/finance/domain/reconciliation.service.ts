@@ -27,7 +27,7 @@ const rupees = (value: number) => `₹${value.toLocaleString("en-IN")}`;
 const LINK_PROBLEMS = ["", "A payment is attached to an invoice of another booking", "The invoice is made out to a different customer from the booking", "The booking has more than one live invoice"];
 const booking = (id: string) => `/admin/bookings/${id}`;
 
-const signedWallet = Prisma.sql`CASE WHEN e."type" IN ('TOPUP', 'REFUND', 'ADJUSTMENT_CREDIT') THEN e."amount" ELSE -e."amount" END`;
+const signedWallet = Prisma.sql`CASE WHEN e."type" IN ('TOPUP', 'REFUND', 'ADJUSTMENT_CREDIT', 'COMMISSION') THEN e."amount" ELSE -e."amount" END`;
 const issuedCredits = Prisma.sql`SELECT "invoiceId", SUM("total") AS total, SUM("bookingReduced") AS reduced FROM "CreditNote" WHERE "status" = 'ISSUED' GROUP BY "invoiceId"`;
 
 const CHECKS: Definition[] = [

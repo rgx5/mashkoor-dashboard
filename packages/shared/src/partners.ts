@@ -90,6 +90,7 @@ export const partnerUpdateSchema = patchOf(
     /** Staff-only remarks about the agency — never sent to the B2B portal. */
     internalNotes: optionalText(2000),
     creditLimit: z.coerce.number().int().min(0),
+    commissionPercent: z.coerce.number().min(0, "Commission can't be negative").max(100, "Commission can't be more than 100%"),
   }),
 );
 export type PartnerUpdateData = z.output<typeof partnerUpdateSchema>;
@@ -127,5 +128,6 @@ export interface PartnerDetail extends PartnerRow {
   rejectedReason: string | null;
   creditLimit: number;
   balance: number;
+  commissionPercent: number;
   updatedAt: string;
 }

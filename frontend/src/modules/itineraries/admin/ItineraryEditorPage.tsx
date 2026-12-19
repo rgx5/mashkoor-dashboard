@@ -50,6 +50,7 @@ import {
 } from "../api";
 import { itineraryTone } from "./ItinerariesPage";
 import { explainFieldErrors } from "./lineErrors";
+import { FlightScreenshots } from "./FlightScreenshots";
 import { PricingCard, PricingTotals } from "./PricingCard";
 import { QuoteCurrencyCard } from "./QuoteCurrencyCard";
 import { confirmAction, showCopyValue } from "@/core/ui/ask";
@@ -388,6 +389,11 @@ export function ItineraryEditorPage() {
             summary={`${form.days.length} day${form.days.length === 1 ? "" : "s"} · ${form.flights.length} flight${form.flights.length === 1 ? "" : "s"} · ${form.hotels.length} hotel${form.hotels.length === 1 ? "" : "s"}`}
           >
             <div className="divide-y divide-line [&>div]:py-5 [&>div:first-child]:pt-0 [&>div:last-child]:pb-0">
+          <div>
+            <h2 className="text-base font-semibold">Trip photos</h2>
+            <p className="mt-0.5 mb-3 text-xs text-ink-500">Destination or package pictures, shown on the customer link and in the PDF. Optional.</p>
+            <FlightScreenshots itineraryId={id} lineId="trip" images={(existing?.flightImages ?? []).filter((image) => !image.lineId)} canEdit={canEdit} />
+          </div>
           <div className="">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-base font-semibold">Day by day</h2>

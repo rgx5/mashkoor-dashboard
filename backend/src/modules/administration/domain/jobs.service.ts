@@ -1,3 +1,4 @@
+import { LOW_WALLET_THRESHOLD } from "@mashkoor/shared";
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { AutomationsService } from "../../automations/automations.service";
 import { AuditService } from "../../../core/audit/audit.service";
@@ -19,7 +20,6 @@ const FIRST_TICK_MS = 45_000;
 const IST_OFFSET = 5.5 * 3600_000;
 const DAY_MS = 24 * 3600_000;
 /** Below this (balance + credit), a partner is nudged to top up. */
-const LOW_WALLET = 20_000;
 const REMINDER_DAYS = [7, 2];
 
 /**
@@ -215,7 +215,7 @@ export class JobsService implements OnModuleInit, OnModuleDestroy {
     const wallets = await this.prisma.walletAccount.findMany({ where: { partner: { status: "APPROVED" } }, include: { partner: { select: { id: true, companyName: true, contactName: true, email: true } } } });
     for (const wallet of wallets) {
       const available = wallet.balance + wallet.creditLimit;
-      if (available >= LOW_WALLET) continue;
+      if (available >= LOW_WALLET_THRESHOLD) continue;
       await this.mail.send({
         ...emails.walletLow({ contactName: wallet.partner.contactName, companyName: wallet.partner.companyName, available }),
         to: wallet.partner.email,

@@ -109,7 +109,7 @@ export function bookingMoneySql(where: Prisma.Sql, options: { supplier?: boolean
     : Prisma.sql`LEFT JOIN (SELECT "bookingId", ${collected} FROM "Payment" WHERE "status" = 'VERIFIED' GROUP BY "bookingId") pay ON pay."bookingId" = b."id"`;
   return Prisma.sql`
     SELECT b."id", b."refNo", b."status"::text AS status, b."productType"::text AS product_type, b."tripType"::text AS trip_type, b."destination",
-      b."travelFrom", b."createdAt", b."ownerId", b."totalSell" AS sell, b."totalCost" AS cost,
+      b."travelFrom", b."createdAt", b."ownerId", b."totalSell" AS sell, b."totalCost" AS cost, b."commission" AS commission,
       ${withCustomer ? Prisma.sql`c."id" AS customer_id, c."fullName" AS customer_name, c."phone" AS customer_phone,` : Prisma.empty}
       COALESCE(pay.amount, 0) AS collected ${supplier}
     FROM "Booking" b
@@ -131,6 +131,7 @@ export interface BookingMoney {
   ownerId: string | null;
   sell: number;
   cost: number;
+  commission: number;
   customer_id: string;
   customer_name: string;
   customer_phone: string;

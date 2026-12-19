@@ -55,6 +55,9 @@ const include = {
   travelers: { select: { id: true, firstName: true, lastName: true, relation: true } },
 } satisfies Prisma.BookingInclude;
 
+/** Whole rupees of commission on a selling price. */
+const commissionOn = (sell: number, percent: number) => Math.round((sell * percent) / 100);
+
 type BookingWithRefs = Prisma.BookingGetPayload<{ include: typeof include }>;
 
 /** Cost and margin only go to staff who can manage bookings (managers) — sales agents see sell price only. */
@@ -71,6 +74,7 @@ const toRow = (b: BookingWithRefs, canSeeCost: boolean): BookingRow => ({
   travelTo: toDateOnly(b.travelTo),
   totalCost: canSeeCost ? b.totalCost : null,
   totalSell: b.totalSell,
+  commission: canSeeCost ? b.commission : null,
   discount: b.discount,
   currency: b.currency,
   source: b.source,
@@ -285,7 +289,7 @@ export class BookingsService {
     const priced = await Promise.all(
       input.items.map(async (item) => {
         if (item.type === "PACKAGE" && item.packageId) return this.priceCatalogPackage(item);
-        const floored = await this.enforcePartnerFloor(await this.priceItem(item, input.productType, "B2B", false), input.productType);
+        const floored = await this.enforcePartnerFloor(await this.priceItem(item, input.productType, "B2B", false, actor.partnerId), input.productType, actor.partnerId);
         if (!floored.ratePeriodId && !floored.flightSeatBlockId && floored.sellPrice <= 0) throw this.invalid("Enter the price for each item", "items");
         return { ...floored, meta: floored.ratePeriodId || floored.flightSeatBlockId ? undefined : { partnerQuoted: true } };
       }),
@@ -376,7 +380,7 @@ export class BookingsService {
   async addItem(actor: RequestUser, bookingId: string, input: BookingItemData): Promise<BookingDetail> {
     const booking = await this.findAccessible(actor, bookingId, "update");
     this.assertEditable(booking);
-    const priced = await this.priceItem(input, booking.productType, booking.partnerId ? "B2B" : "B2C", this.isManager(actor));
+    const priced = await this.priceItem(input, booking.productType, booking.partnerId ? "B2B" : "B2C", this.isManager(actor), booking.partnerId);
 
     await this.prisma.$transaction(async (tx) => {
       await this.reserveAndCreateItem(tx, bookingId, priced);
@@ -497,6 +501,17 @@ export class BookingsService {
       if (booking.partnerId && change.status === "CONFIRMED") {
         await this.wallet.debit(tx, booking.partnerId, booking.totalSell, { referenceType: "Booking", referenceId: booking.id, note: booking.refNo });
       }
+      // Commission: the agency's rate is locked in when the booking is confirmed, and paid into their wallet when the trip is completed.
+      if (booking.partnerId && change.status === "CONFIRMED") {
+        const partner = await tx.partner.findUniqueOrThrow({ where: { id: booking.partnerId }, select: { commissionPercent: true } });
+        await tx.booking.update({ where: { id: booking.id }, data: { commissionPercent: partner.commissionPercent, commission: commissionOn(booking.totalSell, partner.commissionPercent) } });
+      }
+      if (booking.partnerId && change.status === "COMPLETED" && booking.commissionPercent > 0) {
+        const commission = commissionOn(booking.totalSell, booking.commissionPercent);
+        await tx.booking.update({ where: { id: booking.id }, data: { commission } });
+        if (commission > 0) await this.wallet.creditCommission(tx, booking.partnerId, commission, { referenceType: "Booking", referenceId: booking.id, note: `${booking.refNo} · ${booking.commissionPercent}%` });
+      }
+      if (releasing && booking.commission > 0) await tx.booking.update({ where: { id: booking.id }, data: { commission: 0 } });
       if (booking.partnerId && booking.status === "CONFIRMED" && change.status === "CANCELLED") {
         const refundAmount = booking.totalSell - Math.min(change.cancellationFee, booking.totalSell);
         if (refundAmount > 0) await this.wallet.refund(tx, booking.partnerId, refundAmount, { referenceType: "Booking", referenceId: booking.id, note: `Cancelled ${booking.refNo}` });
@@ -634,7 +649,7 @@ export class BookingsService {
    * request — and anyone who can't see cost can't set it. A sell price of 0 means "use the pricing rule", but only when
    * there is a cost to mark up: a free line (complimentary transfer) stays free.
    */
-  private async priceItem(item: BookingItemData, productType: BookingData["productType"], scope: "B2C" | "B2B", canSetCost: boolean): Promise<BookingItemData> {
+  private async priceItem(item: BookingItemData, productType: BookingData["productType"], scope: "B2C" | "B2B", canSetCost: boolean, partnerId: string | null = null): Promise<BookingItemData> {
     let costPrice = canSetCost ? item.costPrice : 0;
     if (item.ratePeriodId) {
       const period = await this.prisma.ratePeriod.findUnique({ where: { id: item.ratePeriodId }, select: { costPrice: true } });
@@ -646,7 +661,7 @@ export class BookingsService {
       costPrice = block.costPrice;
     }
     if (item.sellPrice > 0 || costPrice === 0) return { ...item, costPrice };
-    return { ...item, costPrice, sellPrice: await this.pricing.suggestSellPrice(scope, productType, costPrice) };
+    return { ...item, costPrice, sellPrice: await this.pricing.suggestSellPrice(scope, productType, costPrice, partnerId) };
   }
 
   /** A catalog package is sold at the catalog's lowest per-person price, whatever the agency typed. */
@@ -663,9 +678,9 @@ export class BookingsService {
    * the cost is never below what the inventory record says, and the sell price never below the B2B rule's price for
    * that cost. (Free-text lines with no inventory behind them are flagged "partner-quoted" for staff to check on approval.)
    */
-  private async enforcePartnerFloor(item: BookingItemData, productType: BookingData["productType"]): Promise<BookingItemData> {
+  private async enforcePartnerFloor(item: BookingItemData, productType: BookingData["productType"], partnerId: string | null): Promise<BookingItemData> {
     if (!item.ratePeriodId && !item.flightSeatBlockId) return item;
-    const sellPrice = Math.max(item.sellPrice, await this.pricing.suggestSellPrice("B2B", productType, item.costPrice));
+    const sellPrice = Math.max(item.sellPrice, await this.pricing.suggestSellPrice("B2B", productType, item.costPrice, partnerId));
     return { ...item, sellPrice };
   }
 

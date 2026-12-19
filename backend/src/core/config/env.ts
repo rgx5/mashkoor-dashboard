@@ -26,6 +26,10 @@ const envSchema = z.object({
   MSG91_EMAIL_TEMPLATE_ID: z.string().optional(),
   MSG91_EMAIL_API_URL: z.url().default("https://control.msg91.com/api/v5/email/send"),
   // Payments: only a mock gateway exists until one is chosen. Its webhook is signed with this secret.
+  // Meta webhook for WhatsApp and Facebook / Instagram lead ads. All optional: without the app secret the endpoint answers 404.
+  META_APP_SECRET: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  META_VERIFY_TOKEN: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
+  META_PAGE_ACCESS_TOKEN: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
   PAYMENT_GATEWAY: z.enum(["mock", "cashfree"]).default("mock"),
   CASHFREE_APP_ID: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),
   CASHFREE_SECRET_KEY: z.preprocess((v) => (v === "" ? undefined : v), z.string().optional()),

@@ -836,6 +836,9 @@ model PricingRule {
   id             String                @id @default(uuid(7)) @db.Uuid
   name           String
   scope          PricingScope
+  /// Set on a rule made for one agency. It applies only to them and outranks the general B2B rules.
+  partnerId      String?               @db.Uuid
+  partner        Partner?              @relation(fields: [partnerId], references: [id], onDelete: Cascade)
   productType    ProductType?
   adjustmentType PricingAdjustmentType
   /// Percent as a whole number (15 = 15%), or a flat rupee amount for FIXED_MARKUP/FIXED_PRICE.
@@ -912,6 +915,9 @@ model Booking {
   totalSell           Int           @default(0)
   discount            Int           @default(0)
   cancellationFee     Int           @default(0)
+  /// The agency's commission rate as it stood when this booking was confirmed, and the rupees it comes to.
+  commissionPercent   Float         @default(0)
+  commission          Int           @default(0)
   currency            String        @default("INR")
   source              LeadSource    @default(OTHER)
   /// Set for bookings made by a B2B partner.
@@ -1002,6 +1008,9 @@ model Partner {
   /// [{ name, url }] — simple links until a document upload pipeline exists.
   kycDocuments   Json          @default("[]")
   status         PartnerStatus @default(PENDING)
+  /// What the agency earns on each completed booking, as a percent of the selling price. 0 = no commission.
+  commissionPercent Float      @default(0)
+  pricingRules   PricingRule[]
   /// What the partner agency tells us (visible in both portals).
   notes          String?
   /// Staff-only remarks about the agency — never sent to the B2B portal.
@@ -1029,6 +1038,7 @@ enum WalletEntryType {
   REFUND
   ADJUSTMENT_CREDIT
   ADJUSTMENT_DEBIT
+  COMMISSION
 }
 
 model WalletAccount {

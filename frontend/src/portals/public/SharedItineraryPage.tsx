@@ -165,6 +165,18 @@ export function SharedItineraryPage() {
           </Section>
         )}
 
+        {trip.tripImages.length > 0 && (
+          <Section title="Photos">
+            <ul className="grid gap-3 sm:grid-cols-2">
+              {trip.tripImages.map((image) => (
+                <li key={image.id} className="overflow-hidden rounded-lg border border-line">
+                  <img src={`/api/v1/public/itineraries/${token}/images/${image.id}`} alt="Trip photo" className="h-full max-h-80 w-full object-cover" loading="lazy" />
+                </li>
+              ))}
+            </ul>
+          </Section>
+        )}
+
         {(trip.flights.length > 0 || trip.flightImages.length > 0) && (
           <Section title="Flights">
             {trip.flightImages.length > 0 && (
